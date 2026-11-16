@@ -1,6 +1,7 @@
 #include "sdl.h"
 
 #include <Limelight.h>
+#include <algorithm>
 #include <cmath>
 
 #if defined(HAVE_FFMPEG) && (defined(Q_OS_LINUX) || defined(Q_OS_MACOS) || defined(Q_OS_WIN))
@@ -193,7 +194,14 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
     // Generic Moonlight drops decoded audio to recover latency when its input
     // queue grows. PLANK instead uses bounded resampling catch-up for
     // ordinary scheduling bursts and retains a hard emergency ceiling.
+#ifdef Q_OS_WIN
+    // WASAPI keeps a smaller device buffer than PipeWire/CoreAudio; a lower
+    // ceiling bounds the worst-case lag after a burst to ~120 ms instead of
+    // ~160 ms while the backlog controller catches up.
+    constexpr int MaximumPlankPendingAudioMs = 60;
+#else
     constexpr int MaximumPlankPendingAudioMs = 100;
+#endif
     if ((!m_EnableAvSyncCorrection && pendingAudioMs > 30) ||
             (m_EnableAvSyncCorrection &&
              pendingAudioMs > MaximumPlankPendingAudioMs)) {
@@ -226,7 +234,23 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
 #if defined(HAVE_FFMPEG) && (defined(Q_OS_LINUX) || defined(Q_OS_MACOS) || defined(Q_OS_WIN))
     if (m_EnableAvSyncCorrection && m_SwrContext != nullptr && inputFrames > 0) {
         const Uint32 now = SDL_GetTicks();
-        const int backlogAudioMs = LiGetPendingAudioDuration();
+        int backlogAudioMs = LiGetPendingAudioDuration();
+#ifdef Q_OS_WIN
+        // On Windows the SDL playback queue (capped at 50 ms above) is where
+        // lag accumulates during long sessions. Its normal working depth is
+        // 20-30 ms, so treat only the part above 30 ms as backlog, offset by
+        // the backlog controller's 15 ms target (BacklogTargetMs) so any
+        // excess produces catch-up. The queue is drained back to <= 30 ms
+        // instead of letting audio sit behind the picture, and ordinary
+        // jitter inside the working depth causes no pitch change.
+        constexpr int MaximumSdlQueueMs = 30;
+        constexpr int BacklogTargetMs = 15;
+        const int sdlQueuedMs = getQueuedAudioDurationMs();
+        if (sdlQueuedMs > MaximumSdlQueueMs) {
+            backlogAudioMs = std::max(backlogAudioMs, BacklogTargetMs) +
+                             (sdlQueuedMs - MaximumSdlQueueMs);
+        }
+#endif
         const auto correction = m_AudioRateController.update(
             m_RawAudioFrames,
             m_SubmittedAudioFrames,
