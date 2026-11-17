@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QSet>
+
 #include "nvcomputer.h"
 #include "settings/streamingpreferences.h"
 
@@ -240,8 +242,9 @@ public:
     // are retired first. UI thread only.
     // hostCertSha256 is the broker-vouched hex SHA-256 of the host's TLS leaf
     // certificate; every request to this endpoint must match it.
-    Q_INVOKABLE void addBrokerHost(QString hostId, QString endpoint, int port,
-                                   QString nickname, QString hostCertSha256);
+    // Returns an empty string on success, otherwise a user-facing reason.
+    Q_INVOKABLE QString addBrokerHost(QString hostId, QString endpoint, int port,
+                                      QString nickname, QString hostCertSha256);
 
     // Remote access: drop every transient broker bookmark (sign-out).
     Q_INVOKABLE void removeBrokerHosts();
@@ -308,7 +311,7 @@ private:
 
     void startPollingComputer(NvComputer* computer);
 
-    void rememberPlankReconnectCredentials(NvComputer* computer,
+    bool rememberPlankReconnectCredentials(NvComputer* computer,
                                                      QString username,
                                                      QString password);
 
@@ -320,6 +323,7 @@ private:
     QMap<QString, NvComputer*> m_KnownHosts;
     QVector<NvComputer*> m_RetiredBrokerHosts; // protected by m_Lock; freed at exit
     QMutex m_ReconnectCredentialLock;
+    QSet<NvComputer*> m_RetiredForCredentials; // guarded by m_ReconnectCredentialLock
     QMap<NvComputer*, QPair<QString, QString>> m_ReconnectCredentials;
     QMap<QString, ComputerPollingEntry*> m_PollEntries;
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex

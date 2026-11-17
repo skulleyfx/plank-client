@@ -1854,13 +1854,15 @@ void Session::serviceNdi(Uint64 now)
 
     NvAddress address;
     QString token;
+    QString pinnedCertificate;
     {
         QReadLocker lock(&m_Computer->lock);
         address = m_Computer->activeAddress;
         token = m_Computer->sessionToken;
+        pinnedCertificate = m_Computer->brokerHostCertSha256;
     }
 
-    m_NdiThread = std::thread([this, request, address, token]() {
+    m_NdiThread = std::thread([this, request, address, token, pinnedCertificate]() {
         QString state;
         QString source;
         QString error;
@@ -1868,6 +1870,9 @@ void Session::serviceNdi(Uint64 now)
         int status = 0;
         try {
             NvHTTP http(address);
+            if (!pinnedCertificate.isEmpty()) {
+                http.setPinnedCertificateSha256(pinnedCertificate);
+            }
             http.setPlankSessionToken(token);
             const QJsonObject result = http.plankNdi(
                         request.kind == PlankNdi::Request::Switch ?
@@ -3381,13 +3386,19 @@ bool Session::startConnectionAsync(bool reconnecting,
 
             NvAddress address;
             QString resumeTicket;
+            QString pinnedCertificate;
             {
                 QReadLocker lock(&m_Computer->lock);
                 address = m_Computer->activeAddress;
                 resumeTicket = m_Computer->plankResumeTicket;
+                pinnedCertificate = m_Computer->brokerHostCertSha256;
             }
 
             NvHTTP authentication(address);
+            if (!pinnedCertificate.isEmpty()) {
+                // Credentials only go to the host the broker vouched for.
+                authentication.setPinnedCertificateSha256(pinnedCertificate);
+            }
             const QString token = authentication.authenticate(
                         m_PlankUsername, m_PlankPassword, nullptr, {},
                         &resumeTicket);
@@ -3903,6 +3914,15 @@ bool Session::startConnectionAsync(bool reconnecting,
     LiSetPlankNativeControlSender(nullptr, nullptr);
     LiSetPlankNativeInputSender(nullptr, nullptr);
 #endif
+    {
+        // Remote access: the broker's relay forwards only the leased port (TCP
+        // and UDP) to the workstation, so the transport must use it instead
+        // of the port the host advertises for itself.
+        QReadLocker lock(&m_Computer->lock);
+        if (m_Computer->brokerLease) {
+            plankTransportPort = m_Computer->activeAddress.port();
+        }
+    }
     if (!startPlankTransportDataPlane(plankTransportPort,
                                  plankTransportCertificateSha256,
                                  plankTransportToken,

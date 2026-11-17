@@ -176,7 +176,9 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
 
 Session* ComputerModel::createSessionForPlankDesktop(int computerIndex)
 {
-    Q_ASSERT(computerIndex < m_Computers.count());
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) {
+        return nullptr;
+    }
 
     NvComputer* computer = m_Computers[computerIndex];
     QReadLocker lock(&computer->lock);
@@ -327,7 +329,20 @@ bool ComputerModel::editComputerBookmark(int computerIndex, QString address,
 
 void ComputerModel::deleteComputer(int computerIndex)
 {
-    Q_ASSERT(computerIndex < m_Computers.count());
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) {
+        return;
+    }
+
+    {
+        NvComputer* computer = m_Computers[computerIndex];
+        QReadLocker lock(&computer->lock);
+        if (computer->brokerLease) {
+            // Retired by the manager, which resets this model itself.
+            lock.unlock();
+            m_ComputerManager->deleteHost(computer);
+            return;
+        }
+    }
 
     beginRemoveRows(QModelIndex(), computerIndex, computerIndex);
 
@@ -390,14 +405,44 @@ void ComputerModel::requestRelayWake(int computerIndex)
 void ComputerModel::authenticateComputer(int computerIndex, QString username,
                                          QString password)
 {
-    Q_ASSERT(computerIndex < m_Computers.count());
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) {
+        password.fill(QChar('\0'));
+        emit authenticationCompleted(tr("The workstation is no longer available."));
+        return;
+    }
     m_ComputerManager->authenticateHost(m_Computers[computerIndex],
                                         std::move(username), std::move(password));
 }
 
+// The key is the identity of the NvComputer object, not its uuid: a fresh
+// remote access lease to the same address is a different computer (a
+// retired object is never freed or reused while the client runs).
+QString ComputerModel::computerKey(int computerIndex) const
+{
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) {
+        return QString();
+    }
+    return QString::number(reinterpret_cast<quintptr>(m_Computers[computerIndex]), 16);
+}
+
+int ComputerModel::indexOfComputerKey(const QString& key) const
+{
+    if (key.isEmpty()) {
+        return -1;
+    }
+    for (int i = 0; i < m_Computers.count(); i++) {
+        if (QString::number(reinterpret_cast<quintptr>(m_Computers[i]), 16) == key) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 QString ComputerModel::lastUsername(int computerIndex)
 {
-    Q_ASSERT(computerIndex < m_Computers.count());
+    if (computerIndex < 0 || computerIndex >= m_Computers.count()) {
+        return QString();
+    }
     return m_ComputerManager->lastPlankUsername(m_Computers[computerIndex]);
 }
 
@@ -419,7 +464,9 @@ void ComputerModel::handleComputerStateChanged(NvComputer* computer)
     else {
         // Let the view know that this specific computer changed
         int index = m_Computers.indexOf(computer);
-        emit dataChanged(createIndex(index, 0), createIndex(index, 0));
+        if (index >= 0) {
+            emit dataChanged(createIndex(index, 0), createIndex(index, 0));
+        }
     }
 }
 
@@ -454,8 +501,10 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
     NvComputer* computer = m_Computers[computerIndex];
     NvAddress address;
     QString token;
+    QString pinnedCertificate;
     {
         QReadLocker lock(&computer->lock);
+        pinnedCertificate = computer->brokerHostCertSha256;
         if (computer->state != NvComputer::CS_ONLINE ||
                 computer->authorizationState != NvComputer::AS_AUTHORIZED ||
                 computer->sessionToken.isEmpty()) {
@@ -480,9 +529,11 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
     {
     public:
         Task(QPointer<ComputerModel> model, NvComputer* computer,
-             NvAddress address, QString token, QString stateArgument, bool quiet) :
+             NvAddress address, QString token, QString pinnedCertificate,
+             QString stateArgument, bool quiet) :
             m_Model(std::move(model)), m_Computer(computer),
             m_Address(std::move(address)), m_Token(std::move(token)),
+            m_PinnedCertificate(std::move(pinnedCertificate)),
             m_StateArgument(std::move(stateArgument)), m_Quiet(quiet) {}
 
         void run() override
@@ -492,6 +543,9 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
             QString error;
             try {
                 NvHTTP http(m_Address);
+                if (!m_PinnedCertificate.isEmpty()) {
+                    http.setPinnedCertificateSha256(m_PinnedCertificate);
+                }
                 http.setPlankSessionToken(m_Token);
                 const QJsonObject result = http.plankNdi(m_StateArgument);
                 state = result.value(QStringLiteral("state")).toString();
@@ -519,10 +573,11 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
         NvComputer* m_Computer;
         NvAddress m_Address;
         QString m_Token;
+        QString m_PinnedCertificate;
         QString m_StateArgument;
         bool m_Quiet;
     };
-    QThreadPool::globalInstance()->start(new Task(self, computer, address, token, stateArgument, quiet));
+    QThreadPool::globalInstance()->start(new Task(self, computer, address, token, pinnedCertificate, stateArgument, quiet));
 }
 
 void ComputerModel::finishNdiSwitch(NvComputer* computer, const QString& state,

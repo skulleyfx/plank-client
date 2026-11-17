@@ -105,21 +105,29 @@ private:
     bool tryPollComputer(QNetworkAccessManager* nam, NvAddress address, bool& changed)
     {
         QString sessionToken;
+        QString pinnedCertificate;
         {
             QReadLocker lock(&m_Computer->lock);
             sessionToken = m_Computer->sessionToken;
+            pinnedCertificate = m_Computer->brokerHostCertSha256;
         }
         NvHTTP http(address, nam);
+        if (!pinnedCertificate.isEmpty()) {
+            // A broker lease: the token only ever goes to the vouched host.
+            http.setPinnedCertificateSha256(pinnedCertificate);
+        }
         http.setPlankSessionToken(sessionToken);
 
         QString serverInfo;
+        NvComputer newState;
         try {
             serverInfo = http.getServerInfo(NvHTTP::NvLogLevel::NVLL_NONE, true);
+            // The constructor throws for a malformed or unexpected reply; that
+            // must never escape this thread.
+            newState = NvComputer(http, serverInfo);
         } catch (...) {
             return false;
         }
-
-        NvComputer newState(http, serverInfo);
 
         if (!newState.plankAuthentication) {
             return false;
@@ -309,6 +317,10 @@ ComputerManager::~ComputerManager()
         Q_ASSERT(!m_NeedsDelayedFlush);
     }
 
+    // Let queued deletions and authentication tasks finish before the host
+    // table is locked (they take that lock) and before retired hosts are freed.
+    const bool poolIdle = QThreadPool::globalInstance()->waitForDone(5000);
+
     QWriteLocker lock(&m_Lock);
 
     // Delete machines that haven't been resolved yet
@@ -336,8 +348,13 @@ ComputerManager::~ComputerManager()
     for (NvComputer* computer : std::as_const(m_KnownHosts)) {
         delete computer;
     }
-    for (NvComputer* computer : std::as_const(m_RetiredBrokerHosts)) {
-        delete computer;
+    // A retired bookmark's polling entry is torn down on the thread pool and
+    // an authentication task may still hold the object: only free the objects
+    // once the pool is idle. If it does not settle, leave them (we are exiting).
+    if (poolIdle) {
+        for (NvComputer* computer : std::as_const(m_RetiredBrokerHosts)) {
+            delete computer;
+        }
     }
     m_RetiredBrokerHosts.clear();
 }
@@ -641,6 +658,16 @@ private:
 void ComputerManager::deleteHost(NvComputer* computer)
 {
     {
+        QReadLocker lock(&computer->lock);
+        if (computer->brokerLease) {
+            // Remote access bookmarks are only ever retired, never deleted.
+            lock.unlock();
+            retireBrokerHosts();
+            return;
+        }
+    }
+
+    {
         QMutexLocker credentialLock(&m_ReconnectCredentialLock);
         auto credentials = m_ReconnectCredentials.find(computer);
         if (credentials != m_ReconnectCredentials.end()) {
@@ -722,12 +749,20 @@ private:
             // authorized with a previous (possibly expired) session token.
             NvAddress address;
             QString hostVersion;
+            QString pinnedCertificate;
             {
                 QReadLocker lock(&m_Computer->lock);
+                if (m_Computer->brokerRetired) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
                 address = m_Computer->activeAddress;
                 hostVersion = m_Computer->plankHostVersion;
+                pinnedCertificate = m_Computer->brokerHostCertSha256;
             }
             NvHTTP http(address);
+            if (!pinnedCertificate.isEmpty()) {
+                http.setPinnedCertificateSha256(pinnedCertificate);
+            }
             http.setPlankHostVersion(hostVersion);
             bool greeter = false;
             // A manual sign-in never presents a ticket; it only receives one.
@@ -738,6 +773,9 @@ private:
             }, &resumeTicket);
             {
                 QWriteLocker lock(&m_Computer->lock);
+                if (m_Computer->brokerRetired) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
                 m_Computer->plankResumeTicket = resumeTicket;
             }
             NvOutputTopology topology;
@@ -757,12 +795,17 @@ private:
                 topology = macDesktop ? http.prepareMacDisplay(desktopMode, appleEncodingMode) : http.getOutputTopology();
             }
             const QVector<NvApp> apps = http.getAppList();
-            m_ComputerManager->rememberPlankReconnectCredentials(
-                        m_Computer, m_Username, std::move(m_Password));
+            if (!m_ComputerManager->rememberPlankReconnectCredentials(
+                        m_Computer, m_Username, std::move(m_Password))) {
+                throw GfeHttpResponseException(401, "The remote connection has ended");
+            }
             m_Password.fill(QChar('\0'));
             m_Password.clear();
             {
                 QWriteLocker lock(&m_Computer->lock);
+                if (m_Computer->brokerRetired) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
                 m_Computer->sessionToken = token;
                 m_Computer->authorizationState = NvComputer::AS_AUTHORIZED;
                 if (topologySupported) {
@@ -864,16 +907,22 @@ void ComputerManager::rememberPlankUsername(NvComputer* computer, const QString&
     settings.setValue(QStringLiteral("plank-last-username/") + uuid, username);
 }
 
-void ComputerManager::rememberPlankReconnectCredentials(
+bool ComputerManager::rememberPlankReconnectCredentials(
         NvComputer* computer, QString username, QString password)
 {
     QMutexLocker lock(&m_ReconnectCredentialLock);
+    if (m_RetiredForCredentials.contains(computer)) {
+        // A retired remote bookmark never receives credentials.
+        password.fill(QChar('\0'));
+        return false;
+    }
     auto existing = m_ReconnectCredentials.find(computer);
     if (existing != m_ReconnectCredentials.end()) {
         existing.value().second.fill(QChar('\0'));
     }
     m_ReconnectCredentials.insert(computer,
                                   qMakePair(std::move(username), std::move(password)));
+    return true;
 }
 
 bool ComputerManager::takePlankReconnectCredentials(
@@ -1104,9 +1153,10 @@ void ComputerManager::addNewHostManually(QString address, QString nickname,
 // pinned-endpoint table at once, but the NvComputer object itself is kept
 // until exit: a Session may still point at it, and a pointer must never be
 // reused (reconnect credentials are keyed by it). One small object per lease.
+// The object keeps its pin (brokerHostCertSha256) so that anything still
+// running against it stays pinned.
 void ComputerManager::retireBrokerHosts()
 {
-    QVector<ComputerPollingEntry*> entries;
     QVector<NvComputer*> retired;
     {
         QWriteLocker lock(&m_Lock);
@@ -1116,13 +1166,16 @@ void ComputerManager::retireBrokerHosts()
                 ++it;
                 continue;
             }
-            NvHTTP::unregisterPinnedEndpoint(computer->manualAddress);
-            if (ComputerPollingEntry* entry = m_PollEntries.take(computer->uuid)) {
-                entry->interrupt();
-                entries.append(entry);
+            // First: nothing may be stored on it or sent from it any more.
+            {
+                QWriteLocker computerLock(&computer->lock);
+                computer->brokerRetired = true;
+                computer->sessionToken.fill(QChar('\0'));
+                computer->sessionToken.clear();
+                computer->plankResumeTicket.clear();
+                computer->authorizationState = NvComputer::AS_UNAUTHORIZED;
             }
             retired.append(computer);
-            m_RetiredBrokerHosts.append(computer);
             it = m_KnownHosts.erase(it);
         }
     }
@@ -1131,22 +1184,35 @@ void ComputerManager::retireBrokerHosts()
         return;
     }
 
+    // Second: stop polling it (the interrupt is immediate; the threads are
+    // reaped on the thread pool below).
+    QVector<ComputerPollingEntry*> entries;
+    {
+        QWriteLocker lock(&m_Lock);
+        for (NvComputer* computer : std::as_const(retired)) {
+            m_RetiredBrokerHosts.append(computer);
+            if (ComputerPollingEntry* entry = m_PollEntries.take(computer->uuid)) {
+                entry->interrupt();
+                entries.append(entry);
+            }
+        }
+    }
+
+    // Third: unregister the pin, and forget any reconnect credentials. The
+    // blocklist keeps an in-flight sign-in from storing new ones.
+    for (NvComputer* computer : std::as_const(retired)) {
+        NvHTTP::unregisterPinnedEndpoint(computer->manualAddress);
+    }
     {
         QMutexLocker credentialLock(&m_ReconnectCredentialLock);
         for (NvComputer* computer : std::as_const(retired)) {
+            m_RetiredForCredentials.insert(computer);
             auto credentials = m_ReconnectCredentials.find(computer);
             if (credentials != m_ReconnectCredentials.end()) {
                 credentials.value().second.fill(QChar('\0'));
                 m_ReconnectCredentials.erase(credentials);
             }
         }
-    }
-    for (NvComputer* computer : std::as_const(retired)) {
-        QWriteLocker lock(&computer->lock);
-        computer->sessionToken.fill(QChar('\0'));
-        computer->sessionToken.clear();
-        computer->plankResumeTicket.clear();
-        computer->authorizationState = NvComputer::AS_UNAUTHORIZED;
     }
 
     // Tell the host list before anything is torn down.
@@ -1168,13 +1234,12 @@ void ComputerManager::retireBrokerHosts()
     QThreadPool::globalInstance()->start(new PollingEntryDisposal(std::move(entries)));
 }
 
-void ComputerManager::addBrokerHost(QString hostId, QString endpoint, int port,
-                                    QString nickname, QString hostCertSha256)
+QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int port,
+                                       QString nickname, QString hostCertSha256)
 {
     if (endpoint.trimmed().isEmpty() || port < 1 || port > 65535 ||
             hostCertSha256.trimmed().isEmpty()) {
-        emit computerAddCompleted(false);
-        return;
+        return tr("The remote access server returned an unusable endpoint.");
     }
 
     // Every lease starts from nothing: earlier broker bookmarks (and their
@@ -1187,6 +1252,7 @@ void ComputerManager::addBrokerHost(QString hostId, QString endpoint, int port,
     }
 
     NvComputer* bookmark = nullptr;
+    QString clashingName;
     {
         QWriteLocker lock(&m_Lock);
         // Remote links are narrower than the LAN: start from the 8-bit
@@ -1194,8 +1260,12 @@ void ComputerManager::addBrokerHost(QString hostId, QString endpoint, int port,
         NvComputer* candidate = new NvComputer(address, nickname.trimmed(),
                                                StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420,
                                                0, StreamingPreferences::plankDefaultProfileBitrates());
-        if (m_KnownHosts.contains(candidate->uuid)) {
-            // An ordinary bookmark already uses this address and port.
+        NvComputer* existing = m_KnownHosts.value(candidate->uuid);
+        if (existing != nullptr) {
+            // An ordinary bookmark already uses this address and port (for
+            // example the office LAN route). It is left untouched.
+            QReadLocker existingLock(&existing->lock);
+            clashingName = existing->name;
             delete candidate;
         }
         else {
@@ -1210,12 +1280,12 @@ void ComputerManager::addBrokerHost(QString hostId, QString endpoint, int port,
     }
 
     if (bookmark == nullptr) {
-        emit computerAddCompleted(false);
-        return;
+        return tr("This workstation is already in your PC list as \"%1\" at the same address. Use that entry.")
+                .arg(clashingName);
     }
 
     emit computerStateChanged(bookmark);
-    emit computerAddCompleted(true);
+    return QString();
 }
 
 void ComputerManager::removeBrokerHosts()
@@ -1434,7 +1504,7 @@ private:
             if (existingComputer == nullptr) {
                 for (NvComputer* candidate : m_ComputerManager->m_KnownHosts) {
                     QReadLocker candidateLock(&candidate->lock);
-                    if (candidate->manualBookmark &&
+                    if (!candidate->brokerLease && candidate->manualBookmark &&
                             (candidate->serverUuid == newComputer->uuid ||
                              (!m_Mdns && candidate->manualAddress == m_Address))) {
                         existingComputer = candidate;
@@ -1490,7 +1560,7 @@ private:
             if (existingComputer == nullptr) {
                 for (NvComputer* candidate : m_ComputerManager->m_KnownHosts) {
                     QReadLocker candidateLock(&candidate->lock);
-                    if (candidate->manualBookmark &&
+                    if (!candidate->brokerLease && candidate->manualBookmark &&
                             (candidate->serverUuid == newComputer->uuid ||
                              (!m_Mdns && candidate->manualAddress == m_Address))) {
                         existingComputer = candidate;

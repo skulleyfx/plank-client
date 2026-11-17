@@ -348,7 +348,9 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     }
 
     const QString advertisedControlPort = NvHTTP::getXmlString(serverInfo, "HttpsPort");
-    if (!advertisedControlPort.isEmpty() &&
+    // A relayed (pinned) lease reaches the host through a forwarded port that
+    // differs from the port the host listens on, so the check cannot apply.
+    if (!http.isCertificatePinned() && !advertisedControlPort.isEmpty() &&
             advertisedControlPort.toUShort() != http.controlPort()) {
         throw GfeHttpResponseException(
                     400, "Host advertised a different PLANK control port");
@@ -605,6 +607,13 @@ QVector<NvAddress> NvComputer::uniqueAddresses() const
     QReadLocker readLocker(&lock);
     QVector<NvAddress> uniqueAddressList;
 
+    if (brokerLease) {
+        // Only the leased relay endpoint: never an address the host reports
+        // about itself (LocalIP, ExternalIP), which would be unpinned.
+        uniqueAddressList.append(manualAddress);
+        return uniqueAddressList;
+    }
+
     // Start with addresses correctly ordered
     uniqueAddressList.append(activeAddress);
     uniqueAddressList.append(localAddress);
@@ -686,10 +695,12 @@ bool NvComputer::update(const NvComputer& that, NvAddress expectedAddress)
         // Only overwrite the name if it's not custom
         ASSIGN_IF_CHANGED(name);
     }
-    ASSIGN_IF_CHANGED_AND_NONNULL(localAddress);
-    ASSIGN_IF_CHANGED_AND_NONNULL(remoteAddress);
-    ASSIGN_IF_CHANGED_AND_NONNULL(ipv6Address);
-    ASSIGN_IF_CHANGED_AND_NONNULL(manualAddress);
+    if (!brokerLease) {
+        ASSIGN_IF_CHANGED_AND_NONNULL(localAddress);
+        ASSIGN_IF_CHANGED_AND_NONNULL(remoteAddress);
+        ASSIGN_IF_CHANGED_AND_NONNULL(ipv6Address);
+        ASSIGN_IF_CHANGED_AND_NONNULL(manualAddress);
+    }
     ASSIGN_IF_CHANGED(externalPort);
     ASSIGN_IF_CHANGED(plankAuthentication);
     ASSIGN_IF_CHANGED(plankHostMetadataVersion);

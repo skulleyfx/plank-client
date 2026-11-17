@@ -52,11 +52,16 @@ CenteredGridView {
 
     function authenticationComplete(error)
     {
-        var pcIndex = loginDialog.pcIndex
+        // The list can be reset while the host works (a Duo wait takes a
+        // minute): find the workstation again by identity, not by row.
+        var pcIndex = computerModel.indexOfComputerKey(loginDialog.pcKey)
         signingInDialog.close()
         loginDialog.close()
         if (error !== undefined) {
             errorDialog.text = error
+            errorDialog.open()
+        } else if (pcIndex < 0) {
+            errorDialog.text = qsTr("The workstation is no longer available.")
             errorDialog.open()
         } else {
             launchPlankDesktop(pcIndex)
@@ -285,6 +290,7 @@ CenteredGridView {
                     visible: model.manualBookmark
                     onTriggered: {
                         editBookmarkDialog.pcIndex = index
+                        editBookmarkDialog.pcKey = computerModel.computerKey(index)
                         editBookmarkDialog.originalAddress = model.address
                         editBookmarkDialog.originalNickname = model.name
                         editBookmarkDialog.scalingIndex =
@@ -308,6 +314,7 @@ CenteredGridView {
                     text: qsTr("Rename PC")
                     onTriggered: {
                         renamePcDialog.pcIndex = index
+                        renamePcDialog.pcKey = computerModel.computerKey(index)
                         renamePcDialog.originalName = model.name
                         renamePcDialog.open()
                     }
@@ -318,6 +325,7 @@ CenteredGridView {
                     text: qsTr("Delete PC")
                     onTriggered: {
                         deletePcDialog.pcIndex = index
+                        deletePcDialog.pcKey = computerModel.computerKey(index)
                         deletePcDialog.pcName = model.name
                         deletePcDialog.open()
                     }
@@ -332,6 +340,7 @@ CenteredGridView {
                 }
                 else {
                     loginDialog.pcIndex = index
+                    loginDialog.pcKey = computerModel.computerKey(index)
                     loginDialog.open()
                 }
             } else if (!model.online) {
@@ -367,6 +376,7 @@ CenteredGridView {
 
         Keys.onDeletePressed: {
             deletePcDialog.pcIndex = index
+            deletePcDialog.pcKey = computerModel.computerKey(index)
             deletePcDialog.pcName = model.name
             deletePcDialog.open()
         }
@@ -379,6 +389,8 @@ CenteredGridView {
     NavigableDialog {
         id: loginDialog
         property int pcIndex: -1
+        property string pcKey: ""
+
         title: qsTr("Sign in to workstation")
         modal: true
         closePolicy: Popup.CloseOnEscape
@@ -398,9 +410,15 @@ CenteredGridView {
         }
         onAccepted: {
             if (usernameField.text && passwordField.text) {
+                var target = computerModel.indexOfComputerKey(pcKey)
+                if (target < 0) {
+                    errorDialog.text = qsTr("The workstation is no longer available.")
+                    errorDialog.open()
+                    return
+                }
                 signingInDialog.message = qsTr("Checking your credentials...")
                 signingInDialog.open()
-                computerModel.authenticateComputer(pcIndex, usernameField.text,
+                computerModel.authenticateComputer(target, usernameField.text,
                                                    passwordField.text)
             }
         }
@@ -466,6 +484,7 @@ CenteredGridView {
     NavigableDialog {
         id: editBookmarkDialog
         property int pcIndex: -1
+        property string pcKey: ""
         property string originalAddress: ""
         property string originalNickname: ""
         property int scalingIndex: 1
@@ -575,7 +594,7 @@ CenteredGridView {
             profileBitratesKbps = []
         }
         onAccepted: {
-            if (!computerModel.editComputerBookmark(pcIndex,
+            if (!computerModel.editComputerBookmark(computerModel.indexOfComputerKey(pcKey),
                                                     editAddressText.text.trim(),
                                                     editNicknameText.text.trim(),
                                                     editScalingChoice.currentIndex,
@@ -767,12 +786,13 @@ CenteredGridView {
         id: deletePcDialog
         // don't allow edits to the rest of the window while open
         property int pcIndex : -1
+        property string pcKey : ""
         property string pcName : ""
         text: qsTr("Are you sure you want to remove '%1'?").arg(pcName)
         standardButtons: Dialog.Yes | Dialog.No
 
         onAccepted: {
-            computerModel.deleteComputer(pcIndex)
+            computerModel.deleteComputer(computerModel.indexOfComputerKey(pcKey))
         }
     }
 
@@ -781,6 +801,7 @@ CenteredGridView {
         property string label: qsTr("Enter the new name for this PC:")
         property string originalName
         property int pcIndex : -1;
+        property string pcKey : ""
 
         standardButtons: Dialog.Ok | Dialog.Cancel
 
@@ -795,7 +816,10 @@ CenteredGridView {
 
         onAccepted: {
             if (editText.text) {
-                computerModel.renameComputer(pcIndex, editText.text)
+                var renameTarget = computerModel.indexOfComputerKey(pcKey)
+                if (renameTarget >= 0) {
+                    computerModel.renameComputer(renameTarget, editText.text)
+                }
             }
         }
 

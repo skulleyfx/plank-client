@@ -155,6 +155,15 @@ bool NvHTTP::pinAccepts(const QSslConfiguration& configuration) const
             leaf.digest(QCryptographicHash::Sha256) == m_PinnedCertificateSha256;
 }
 
+QSslConfiguration NvHTTP::requestSslConfiguration() const
+{
+    QSslConfiguration configuration = plankSslConfiguration();
+    if (!m_PinnedCertificateSha256.isEmpty()) {
+        configuration.setCaCertificates({});
+    }
+    return configuration;
+}
+
 void NvHTTP::setAddress(NvAddress address)
 {
     Q_ASSERT(!address.isNull());
@@ -635,7 +644,7 @@ QJsonObject NvHTTP::postPlankJson(QString command, const QJsonObject& body)
     url.setPath("/plank/auth/" + command);
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    request.setSslConfiguration(plankSslConfiguration());
+    request.setSslConfiguration(requestSslConfiguration());
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
 #endif
@@ -978,7 +987,7 @@ QJsonObject NvHTTP::postPinnedMacJson(const QString& path, const QJsonObject& bo
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     request.setRawHeader("Authorization", "Bearer " + m_SessionToken.toLatin1());
-    request.setSslConfiguration(plankSslConfiguration());
+    request.setSslConfiguration(requestSslConfiguration());
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
@@ -1082,7 +1091,7 @@ NvHTTP::openConnection(QUrl baseUrl,
     QNetworkRequest request(url);
 
     if (baseUrl.scheme() == "https") {
-        request.setSslConfiguration(plankSslConfiguration());
+        request.setSslConfiguration(requestSslConfiguration());
         if (!m_SessionToken.isEmpty()) {
             request.setRawHeader("Authorization", "Bearer " + m_SessionToken.toUtf8());
         }

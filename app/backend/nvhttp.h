@@ -157,6 +157,8 @@ public:
     // Endpoints that were leased by the broker. Any NvHTTP created for
     // address:port picks the pin up in setAddress(), including the
     // address-only instances used for polling and sign-in. Thread safe.
+    bool isCertificatePinned() const { return !m_PinnedCertificateSha256.isEmpty(); }
+
     static void registerPinnedEndpoint(const NvAddress& address, const QString& sha256Hex);
     static void unregisterPinnedEndpoint(const NvAddress& address);
 
@@ -241,6 +243,11 @@ private:
     handleSslErrors(QNetworkReply* reply, const QList<QSslError>& errors);
 
     bool pinAccepts(const QSslConfiguration& configuration) const;
+
+    // TLS settings for a request. A pinned host gets no trust anchors, so
+    // every handshake reports errors and handleSslErrors() (the pin check)
+    // always runs before anything is sent.
+    QSslConfiguration requestSslConfiguration() const;
 
     QNetworkReply*
     openConnection(QUrl baseUrl,

@@ -41,6 +41,13 @@ public:
 
     Q_INVOKABLE QString lastUsername(int computerIndex);
 
+    // A stable identity for a row, valid across list resets (the model's row
+    // numbers are not): the identity of the computer object. Empty for an invalid row.
+    Q_INVOKABLE QString computerKey(int computerIndex) const;
+
+    // The current row of the computer with this key, or -1 when it is gone.
+    Q_INVOKABLE int indexOfComputerKey(const QString& key) const;
+
     Q_INVOKABLE void renameComputer(int computerIndex, QString name);
 
     Q_INVOKABLE void requestRelayWake(int computerIndex);

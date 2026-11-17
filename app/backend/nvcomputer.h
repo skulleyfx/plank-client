@@ -119,6 +119,9 @@ public:
     QString brokerHostCertSha256;
     // The broker host id this lease bookmark belongs to; never saved.
     QString brokerHostId;
+    // Set (under the computer lock) when the bookmark is retired: nothing may
+    // be stored on it any more (tokens, tickets, credentials).
+    bool brokerRetired = false;
     ComputerState state;
     AuthorizationState authorizationState;
     NvAddress activeAddress;
