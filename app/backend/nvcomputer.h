@@ -114,6 +114,11 @@ public:
     // names a leased relay port that changes with every connect, so it is
     // never written to the saved host list.
     bool brokerLease = false;
+    // Hex SHA-256 of the host's TLS leaf certificate as vouched for by the
+    // broker (host_cert_sha256); empty for ordinary bookmarks. Never saved.
+    QString brokerHostCertSha256;
+    // The broker host id this lease bookmark belongs to; never saved.
+    QString brokerHostId;
     ComputerState state;
     AuthorizationState authorizationState;
     NvAddress activeAddress;

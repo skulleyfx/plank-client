@@ -67,6 +67,12 @@ void ComputerModel::initialize(ComputerManager* computerManager)
     m_ComputerManager = computerManager;
     connect(m_ComputerManager, &ComputerManager::computerStateChanged,
             this, &ComputerModel::handleComputerStateChanged);
+    connect(m_ComputerManager, &ComputerManager::computerListChanged,
+            this, [this]() {
+        beginResetModel();
+        m_Computers = m_ComputerManager->getComputers();
+        endResetModel();
+    });
     connect(m_ComputerManager, &ComputerManager::authenticationCompleted,
             this, &ComputerModel::handleAuthenticationCompleted);
     connect(m_ComputerManager, &ComputerManager::authenticationProgress,

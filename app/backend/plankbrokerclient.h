@@ -36,6 +36,8 @@ public:
         Protocol,        // malformed reply
         ExtraStep,       // broker wants a code / passkey this client cannot give
         AdmissionToken,  // broker issued a host admission token (not supported)
+        ServerBusy,      // HTTP 5xx (broker or relay unavailable, no free port)
+        BadRequest,      // HTTP 400 (client and broker disagree)
     };
 
     PlankBrokerError(Kind kind, int retryAfter = 0) : m_Kind(kind), m_RetryAfter(retryAfter) {}
@@ -73,8 +75,9 @@ public:
     // the password for the "secret" prompt. Returns the authenticated reply.
     // Throws Denied (wrong credentials, unknown user), RateLimited,
     // ExtraStep (the broker asked for a code or passkey, or a second
-    // challenge), Tls, Network or Protocol. The password is only held in the
-    // JSON body of the one respond request and is wiped afterwards.
+    // challenge), Tls, Network or Protocol. The password is never stored or logged;
+    // it is used only for the one respond request. (Qt strings are copied
+    // internally, so no guarantee is made about erasing it from memory.)
     PlankBroker::AuthReply signIn(const QString& username, QString password) const;
 
     // Bearer calls.

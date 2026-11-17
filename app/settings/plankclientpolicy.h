@@ -12,6 +12,12 @@ public:
 
     static QString defaultConfigPath();
 
+    // Where the [broker] section is read from. Linux and macOS: the same
+    // file as everything else (/etc/plank/client.conf). Windows: the
+    // machine-wide %ProgramData%\PLANK\client.conf, not C:\etc\plank,
+    // which any user could create. Empty when %ProgramData% is unknown.
+    static QString defaultBrokerConfigPath();
+
     bool managedBoolean(const QString& key, bool* value) const;
     quint16 networkPort() const;
     bool relayWakeEnabled() const;
@@ -32,4 +38,5 @@ private:
                            const QString& description) const;
 
     QString m_ConfigPath;
+    QString m_BrokerConfigPath;
 };

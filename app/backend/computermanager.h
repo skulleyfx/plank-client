@@ -236,9 +236,12 @@ public:
                                         QVariantList profileBitratesKbps = QVariantList());
 
     // Remote access: a transient bookmark for a leased relay endpoint
-    // (endpoint:port). Never persisted. Reuses the bookmark when the same
-    // endpoint:port is already known. Safe to call from the UI thread.
-    Q_INVOKABLE void addBrokerHost(QString endpoint, int port, QString nickname);
+    // (endpoint:port). Never persisted, never reused: earlier broker bookmarks
+    // are retired first. UI thread only.
+    // hostCertSha256 is the broker-vouched hex SHA-256 of the host's TLS leaf
+    // certificate; every request to this endpoint must match it.
+    Q_INVOKABLE void addBrokerHost(QString hostId, QString endpoint, int port,
+                                   QString nickname, QString hostCertSha256);
 
     // Remote access: drop every transient broker bookmark (sign-out).
     Q_INVOKABLE void removeBrokerHosts();
@@ -273,6 +276,8 @@ public:
     void clientSideAttributeUpdated(NvComputer* computer);
 
 signals:
+    // The set of computers changed without a particular computer to name.
+    void computerListChanged();
     void hostPlatformDetected(int requestId, QString address, int platform);
     void hostCapabilitiesDetected(int requestId, QString address, int platform,
                                   QStringList encodingModes,
@@ -295,6 +300,8 @@ private slots:
 private:
     void saveHosts();
 
+    void retireBrokerHosts();
+
     void saveHost(NvComputer* computer);
 
     QHostAddress getBestGlobalAddressV6(QVector<QHostAddress>& addresses);
@@ -311,6 +318,7 @@ private:
     int m_PollingRef;
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;
+    QVector<NvComputer*> m_RetiredBrokerHosts; // protected by m_Lock; freed at exit
     QMutex m_ReconnectCredentialLock;
     QMap<NvComputer*, QPair<QString, QString>> m_ReconnectCredentials;
     QMap<QString, ComputerPollingEntry*> m_PollEntries;

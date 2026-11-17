@@ -20,6 +20,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkProxy>
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
 
 #include "plankcertificate.h"
 
@@ -49,6 +52,19 @@ bool isPlankCertificate(const QSslConfiguration& configuration)
     // Some TLS backends report only the leaf; treat that as a one-certificate chain.
     if (chain.isEmpty()) chain.append(configuration.peerCertificate());
     return chain.first() == configuration.peerCertificate() && PlankCertificate::acceptedChain(chain);
+}
+
+// Broker-leased endpoints and the host certificate hash the broker vouched for.
+QMutex g_PinnedEndpointLock;
+QHash<QString, QByteArray>& pinnedEndpoints()
+{
+    static QHash<QString, QByteArray> endpoints;
+    return endpoints;
+}
+
+QString pinnedEndpointKey(const NvAddress& address)
+{
+    return address.address().toLower() + QLatin1Char(':') + QString::number(address.port());
 }
 
 QSslConfiguration plankSslConfiguration()
@@ -99,6 +115,44 @@ NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
 {
     setPlankSessionToken(computer->sessionToken);
     m_PlankHostVersion = computer->plankHostVersion;
+    if (!computer->brokerHostCertSha256.isEmpty()) {
+        setPinnedCertificateSha256(computer->brokerHostCertSha256);
+    }
+}
+
+void NvHTTP::setPinnedCertificateSha256(const QString& sha256Hex)
+{
+    m_PinnedCertificateSha256 = QByteArray::fromHex(sha256Hex.trimmed().toLatin1());
+    if (m_PinnedCertificateSha256.size() != 32) {
+        // A malformed pin must never mean "no pin": use a digest nothing matches.
+        m_PinnedCertificateSha256 = sha256Hex.trimmed().isEmpty() ? QByteArray() : QByteArray(32, '\0');
+    }
+}
+
+void NvHTTP::registerPinnedEndpoint(const NvAddress& address, const QString& sha256Hex)
+{
+    QByteArray digest = QByteArray::fromHex(sha256Hex.trimmed().toLatin1());
+    if (digest.size() != 32) {
+        digest = QByteArray(32, '\0');
+    }
+    QMutexLocker locker(&g_PinnedEndpointLock);
+    pinnedEndpoints().insert(pinnedEndpointKey(address), digest);
+}
+
+void NvHTTP::unregisterPinnedEndpoint(const NvAddress& address)
+{
+    QMutexLocker locker(&g_PinnedEndpointLock);
+    pinnedEndpoints().remove(pinnedEndpointKey(address));
+}
+
+bool NvHTTP::pinAccepts(const QSslConfiguration& configuration) const
+{
+    if (m_PinnedCertificateSha256.isEmpty()) {
+        return true;
+    }
+    const QSslCertificate leaf = configuration.peerCertificate();
+    return !leaf.isNull() &&
+            leaf.digest(QCryptographicHash::Sha256) == m_PinnedCertificateSha256;
 }
 
 void NvHTTP::setAddress(NvAddress address)
@@ -106,6 +160,11 @@ void NvHTTP::setAddress(NvAddress address)
     Q_ASSERT(!address.isNull());
 
     m_Address = address;
+
+    {
+        QMutexLocker locker(&g_PinnedEndpointLock);
+        m_PinnedCertificateSha256 = pinnedEndpoints().value(pinnedEndpointKey(address));
+    }
 
     m_BaseUrlHttps.setHost(address.address());
     m_BaseUrlHttps.setPort(address.port());
@@ -508,6 +567,10 @@ NvHTTP::getXmlString(QString xml,
 void NvHTTP::handleSslErrors(QNetworkReply* reply, const QList<QSslError>& errors)
 {
     const QSslCertificate certificate = reply->sslConfiguration().peerCertificate();
+    if (!pinAccepts(reply->sslConfiguration())) {
+        qWarning() << "Rejecting a TLS certificate that is not the one the broker vouched for";
+        return;
+    }
     if (!isPlankCertificate(reply->sslConfiguration())) {
         const auto alternativeNames = certificate.subjectAlternativeNames();
         qWarning() << "Rejecting a TLS certificate outside the PLANK profile"
@@ -601,7 +664,7 @@ QJsonObject NvHTTP::postPlankJson(QString command, const QJsonObject& body)
         throw QtNetworkReplyException(QNetworkReply::UnknownNetworkError, message);
     }
     const QSslConfiguration negotiatedSsl = negotiatedPlankTls(reply);
-    if (!isPlankCertificate(negotiatedSsl) ||
+    if (!isPlankCertificate(negotiatedSsl) || !pinAccepts(negotiatedSsl) ||
             negotiatedSsl.sessionProtocol() != QSsl::TlsV1_3) {
         delete reply;
         throw GfeHttpResponseException(401,
@@ -926,9 +989,9 @@ QJsonObject NvHTTP::postPinnedMacJson(const QString& path, const QJsonObject& bo
     manager.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
     rememberPlankTls(&manager, &manager);
     bool certificateChecked = false;
-    auto matchesPin = [&pin](QNetworkReply* reply) {
+    auto matchesPin = [this, &pin](QNetworkReply* reply) {
         const auto ssl = negotiatedPlankTls(reply);
-        return isPlankCertificate(ssl) &&
+        return isPlankCertificate(ssl) && pinAccepts(ssl) &&
                 ssl.sessionProtocol() == QSsl::TlsV1_3 &&
                 ssl.peerCertificate().digest(QCryptographicHash::Sha256) == pin;
     };
@@ -1097,7 +1160,8 @@ NvHTTP::openConnection(QUrl baseUrl,
 
     const bool plankTls = baseUrl.scheme() == "https";
     const bool approvedCertificate = !plankTls ||
-            isPlankCertificate(negotiatedPlankTls(reply));
+            (isPlankCertificate(negotiatedPlankTls(reply)) &&
+             pinAccepts(negotiatedPlankTls(reply)));
     const bool approvedProtocol = !plankTls ||
             negotiatedPlankTls(reply).sessionProtocol() == QSsl::TlsV1_3;
     if (!approvedCertificate || !approvedProtocol) {

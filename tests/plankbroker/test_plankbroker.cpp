@@ -52,6 +52,9 @@ private slots:
     void hostsRejectsBadEntry();
     void leaseAdmissionNone();
     void leaseWithTokenFlagged();
+    void leaseHostLoginAccepted();
+    void leaseHostLoginWithTokenRefused();
+    void leaseOtherAdmissionFieldsRefused();
     void leaseDirectRoute();
     void leaseRejectsBadFields();
     void keepaliveParsing();
@@ -293,6 +296,49 @@ void TestPlankBroker::leaseWithTokenFlagged()
                        R"(","username":"alex","gssapi_token":"","auth_method":"broker_capability",
                           "broker_token":"v1.a.b","local_username":"x","expires_in":30})", lease));
     QVERIFY(lease.admissionRequired);
+}
+
+void TestPlankBroker::leaseHostLoginAccepted()
+{
+    // What the broker sends for admission none.
+    Lease lease;
+    QVERIFY(parseLease(QByteArray(R"({"route":"relay","endpoint":"relay.example.org","port":29017,"host_cert_sha256":")") +
+                       QByteArray(64, 'a') +
+                       R"(","username":"alex","gssapi_token":"","auth_method":"host_login","expires_in":30})", lease));
+    QVERIFY(!lease.admissionRequired);
+    QCOMPARE(int(lease.port), 29017);
+    QCOMPARE(lease.hostCertSha256, QString(64, QLatin1Char('a')));
+}
+
+void TestPlankBroker::leaseHostLoginWithTokenRefused()
+{
+    Lease lease;
+    QVERIFY(parseLease(QByteArray(R"({"endpoint":"relay.example.org","port":29017,"host_cert_sha256":")") +
+                       QByteArray(64, 'a') +
+                       R"(","username":"alex","gssapi_token":"YWJj","auth_method":"host_login","expires_in":30})", lease));
+    QVERIFY(lease.admissionRequired);
+}
+
+void TestPlankBroker::leaseOtherAdmissionFieldsRefused()
+{
+    Lease lease;
+    const QByteArray head = QByteArray(R"({"endpoint":"relay.example.org","port":29017,"host_cert_sha256":")") +
+            QByteArray(64, 'a') + R"(","username":"alex","gssapi_token":"")";
+    QVERIFY(parseLease(head + R"(,"auth_method":"gssapi"})", lease));
+    QVERIFY(lease.admissionRequired);
+    QVERIFY(parseLease(head + R"(,"auth_method":"broker_capability"})", lease));
+    QVERIFY(lease.admissionRequired);
+    QVERIFY(parseLease(head + R"(,"auth_method":"something_new"})", lease));
+    QVERIFY(lease.admissionRequired);
+    QVERIFY(parseLease(head + R"(,"auth_method":"host_login","local_username":"x"})", lease));
+    QVERIFY(lease.admissionRequired);
+    QVERIFY(parseLease(head + R"(,"auth_method":"host_login","broker_token":"v1.a.b"})", lease));
+    QVERIFY(lease.admissionRequired);
+    // Null members count as absent.
+    QVERIFY(parseLease(head + R"(,"auth_method":null,"broker_token":null,"local_username":null})", lease));
+    QVERIFY(!lease.admissionRequired);
+    // Wrong types are malformed.
+    QVERIFY(!parseLease(head + R"(,"auth_method":5})", lease));
 }
 
 void TestPlankBroker::leaseDirectRoute()

@@ -3,7 +3,7 @@
 #include "settings/plankclientpolicy.h"
 
 #include <QCoreApplication>
-#include <QDateTime>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QSettings>
 #include <QThreadPool>
@@ -14,9 +14,15 @@
 #define SER_BROKER_PINS "broker/pins"
 
 namespace {
+// Monotonic milliseconds: lease timing must not follow wall clock changes.
 qint64 nowMs()
 {
-    return QDateTime::currentMSecsSinceEpoch();
+    static const QElapsedTimer monotonic = []() {
+        QElapsedTimer timer;
+        timer.start();
+        return timer;
+    }();
+    return monotonic.elapsed();
 }
 }
 
@@ -41,7 +47,10 @@ BrokerController::BrokerController(QObject* parent)
         } catch (const PlankBrokerError&) {
             // The session also expires on the broker by itself.
         }
-        clearSession();
+        // Quitting: no signals to the UI, just drop the state.
+        stopKeepalive();
+        ++m_Generation;
+        m_Token.clear();
     });
 }
 
@@ -352,7 +361,7 @@ void BrokerController::connectHost(QString hostId)
             // The leased endpoint:port serves PLANK TCP and UDP on the same
             // port; the host then asks for the usual PLANK sign-in (Windows
             // password + Duo), exactly as for a LAN bookmark.
-            emit self->leaseGranted(lease.endpoint, lease.port, hostName);
+            emit self->leaseGranted(hostId, lease.endpoint, lease.port, hostName, lease.hostCertSha256);
         }, Qt::QueuedConnection);
     });
 }
@@ -394,6 +403,7 @@ void BrokerController::scheduleKeepalive()
             qWarning() << "Remote access: lease keepalive missed the granted deadline";
             emit noticeRaised(tr("Remote access to this workstation could not be renewed. "
                                  "An existing connection may continue; check the network and connect again before reconnecting."));
+            emit leaseEnded();
         }
         stopKeepalive();
         return;
@@ -453,6 +463,7 @@ void BrokerController::sendKeepalive()
                        "An existing connection may continue; connect again before reconnecting.") :
                     PlankBrokerError(kind).userMessage());
                 self->stopKeepalive();
+                emit self->leaseEnded();
             }
             else {
                 // Network trouble or a short outage: retry within the lease window.

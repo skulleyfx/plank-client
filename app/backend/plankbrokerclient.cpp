@@ -59,6 +59,12 @@ QString PlankBrokerError::userMessage() const
         return QCoreApplication::translate("PlankBroker",
             "The remote access server issued a host admission token, which this client does not support. "
             "Ask your administrator to set the workstation's admission to none.");
+    case ServerBusy:
+        return QCoreApplication::translate("PlankBroker",
+            "The remote access server is busy or unavailable. Try again in a moment.");
+    case BadRequest:
+        return QCoreApplication::translate("PlankBroker",
+            "The remote access server did not accept the request. This client and the server may be different versions.");
     case Protocol:
     default:
         return QCoreApplication::translate("PlankBroker",
@@ -200,8 +206,13 @@ PlankBrokerClient::Response PlankBrokerClient::request(const QByteArray& method,
 PlankBroker::AuthReply PlankBrokerClient::sendAuth(const QString& path, const QJsonObject& body) const
 {
     Response response = request("POST", path, &body, QString());
+    const int status = response.status;
     const PlankBroker::AuthReply reply = PlankBroker::parseAuthReply(response.status, response.body);
     response.body.fill('\0');
+    if (reply.kind == PlankBroker::ReplyKind::Malformed) {
+        if (status >= 500) throw PlankBrokerError(PlankBrokerError::ServerBusy);
+        if (status == 400) throw PlankBrokerError(PlankBrokerError::BadRequest);
+    }
     switch (reply.kind) {
     case PlankBroker::ReplyKind::Challenge:
     case PlankBroker::ReplyKind::Authenticated:
@@ -283,6 +294,8 @@ void PlankBrokerClient::throwForBearerStatus(int status, const QByteArray& body)
     case PlankBroker::BearerStatus::Denied:
         throw PlankBrokerError(PlankBrokerError::Denied);
     default:
+        if (status >= 500) throw PlankBrokerError(PlankBrokerError::ServerBusy);
+        if (status == 400) throw PlankBrokerError(PlankBrokerError::BadRequest);
         throw PlankBrokerError(PlankBrokerError::Protocol);
     }
 }

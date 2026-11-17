@@ -16,8 +16,10 @@
 // Optional: nothing happens until a broker address and at least one SPKI pin
 // are configured, and the direct LAN bookmarks never go through this class.
 //
-// The session token lives in memory only and is wiped on sign-out. No
-// password is ever stored; the password is held for the one sign-in request.
+// The session token lives in memory only and is dropped on sign-out. No
+// password is ever stored; it is used for the one sign-in request only.
+// (Qt strings are copied internally, so nothing here promises to erase
+// secrets from memory.)
 //
 // All network calls run on the global thread pool (PlankBrokerClient blocks);
 // results come back on the UI thread. A generation counter drops results that
@@ -78,8 +80,15 @@ signals:
     void errorOccurred(QString message);
     // Non-fatal notice (lease lapsed, signed out elsewhere).
     void noticeRaised(QString message);
-    // A lease is held for hostName at endpoint:port (UI thread).
-    void leaseGranted(QString endpoint, int port, QString hostName);
+    // A lease is held for hostName at endpoint:port (UI thread). hostId and
+    // hostCertSha256 (hex, vouched for by the broker) go to
+    // ComputerManager::addBrokerHost; every request to that endpoint must
+    // present exactly that host certificate.
+    void leaseGranted(QString hostId, QString endpoint, int port, QString hostName,
+                      QString hostCertSha256);
+    // The lease stopped being renewed (deadline missed or access withdrawn):
+    // its transient bookmark should go. An established stream is not touched.
+    void leaseEnded();
     // The session ended (sign-out, expiry); transient bookmarks should go.
     void sessionEnded();
 

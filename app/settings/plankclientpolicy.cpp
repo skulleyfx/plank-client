@@ -6,8 +6,22 @@
 #include <QtDebug>
 
 PlankClientPolicy::PlankClientPolicy(const QString& configPath)
-    : m_ConfigPath(configPath)
+    : m_ConfigPath(configPath),
+      m_BrokerConfigPath(configPath == defaultConfigPath() ? defaultBrokerConfigPath() : configPath)
 {
+}
+
+QString PlankClientPolicy::defaultBrokerConfigPath()
+{
+#ifdef Q_OS_WIN
+    const QString programData = qEnvironmentVariable("ProgramData");
+    if (programData.isEmpty()) {
+        return QString();
+    }
+    return programData + QStringLiteral("/PLANK/client.conf");
+#else
+    return defaultConfigPath();
+#endif
 }
 
 QString PlankClientPolicy::defaultConfigPath()
@@ -62,13 +76,19 @@ quint16 PlankClientPolicy::relayWakePort() const
 
 QString PlankClientPolicy::brokerAddress() const
 {
-    QSettings policy(m_ConfigPath, QSettings::IniFormat);
+    if (m_BrokerConfigPath.isEmpty()) {
+        return QString();
+    }
+    QSettings policy(m_BrokerConfigPath, QSettings::IniFormat);
     return policy.value(QStringLiteral("broker/address")).toString().trimmed();
 }
 
 QStringList PlankClientPolicy::brokerPins() const
 {
-    QSettings policy(m_ConfigPath, QSettings::IniFormat);
+    if (m_BrokerConfigPath.isEmpty()) {
+        return QStringList();
+    }
+    QSettings policy(m_BrokerConfigPath, QSettings::IniFormat);
     // An INI list with commas comes back as a QStringList; a plain value as one string.
     const QVariant value = policy.value(QStringLiteral("broker/pins"));
     QStringList pins;

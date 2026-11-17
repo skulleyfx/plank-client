@@ -525,10 +525,12 @@ struct Lease {
     quint16 port = 0;
     QString hostCertSha256;
     QString username;
-    // True when the broker issued an admission token for the host (a
-    // non-empty gssapi_token, a broker_token or an auth_method). SkulleyFX
-    // hosts use admission "none", so this is never expected; the client has
-    // no use for such a token and refuses instead of ignoring it.
+    // True when the broker issued anything the client would have to present
+    // to the host: a non-empty gssapi_token, a broker_token, a local_username
+    // or an auth_method other than "host_login". PLANK hosts use
+    // admission "none": the broker answers with auth_method "host_login" (or
+    // none) and an empty gssapi_token, and the client uses the usual PLANK
+    // sign-in. Anything else is refused rather than ignored.
     bool admissionRequired = false;
     int expiresIn = DefaultLeaseSeconds;
 };
@@ -548,13 +550,19 @@ inline bool parseLease(const QByteArray& body, Lease& lease)
     const QJsonValue gssapi = object.value(QStringLiteral("gssapi_token"));
     const QJsonValue method = object.value(QStringLiteral("auth_method"));
     const QJsonValue brokerToken = object.value(QStringLiteral("broker_token"));
+    const QJsonValue localUsername = object.value(QStringLiteral("local_username"));
     if (!(gssapi.isString() || gssapi.isUndefined() || gssapi.isNull()) ||
             !(method.isString() || method.isUndefined() || method.isNull()) ||
-            !(brokerToken.isString() || brokerToken.isUndefined() || brokerToken.isNull())) {
+            !(brokerToken.isString() || brokerToken.isUndefined() || brokerToken.isNull()) ||
+            !(localUsername.isString() || localUsername.isUndefined() || localUsername.isNull())) {
         return false;
     }
-    parsed.admissionRequired = !gssapi.toString().isEmpty() || !brokerToken.toString().isEmpty() ||
-            (!method.toString().isEmpty() && method.toString() != QLatin1String("none"));
+    const bool methodOk = method.isUndefined() || method.isNull() ||
+            method.toString() == QLatin1String("host_login");
+    parsed.admissionRequired = !gssapi.toString().isEmpty() ||
+            !(brokerToken.isUndefined() || brokerToken.isNull()) ||
+            !(localUsername.isUndefined() || localUsername.isNull()) ||
+            !methodOk;
     const QJsonValue expires = object.value(QStringLiteral("expires_in"));
     // Brokers before the direct route omit "route": everything was relayed.
     const QJsonValue route = object.value(QStringLiteral("route"));

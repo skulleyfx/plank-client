@@ -4,6 +4,7 @@ import QtQuick.Layouts 1.3
 import QtQuick.Window 2.2
 import QtQuick.Controls.Material 2.2
 
+import BrokerController 1.0
 import ComputerManager 1.0
 import StreamingPreferences 1.0
 import SystemProperties 1.0
@@ -330,6 +331,43 @@ ApplicationWindow {
                 ToolTip.text: qsTr("Settings") + (settingsShortcut.nativeText ? (" ("+settingsShortcut.nativeText+")") : "")
             }
         }
+    }
+
+    // Remote access (broker) lifecycle lives here, at application level, so it
+    // does not depend on the BrokerView page staying on the stack.
+    Connections {
+        target: BrokerController
+
+        function onLeaseGranted(hostId, endpoint, port, hostName, hostCertSha256) {
+            // Transient bookmark pinned to the host certificate the broker
+            // vouched for; the normal PLANK sign-in follows from the PC list.
+            ComputerManager.addBrokerHost(hostId, endpoint, port, hostName, hostCertSha256)
+            if (qmltypeof(stackView.currentItem, "BrokerView")) {
+                goBack()
+            }
+            brokerInfoDialog.text = qsTr("%1 is reachable. Select it in the PC list to sign in to the workstation.").arg(hostName)
+            brokerInfoDialog.open()
+        }
+
+        function onLeaseEnded() {
+            ComputerManager.removeBrokerHosts()
+        }
+
+        function onSessionEnded() {
+            ComputerManager.removeBrokerHosts()
+        }
+
+        function onNoticeRaised(message) {
+            brokerInfoDialog.text = message
+            brokerInfoDialog.open()
+        }
+    }
+
+    // Neutral information dialog (no error icon) for remote access messages.
+    NavigableMessageDialog {
+        id: brokerInfoDialog
+        standardButtons: Dialog.Ok
+        imageSrc: "qrc:/res/baseline-check_circle_outline-24px.svg"
     }
 
     ErrorMessageDialog {

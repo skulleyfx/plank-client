@@ -23,6 +23,7 @@ private slots:
     void relayWakeOptIn();
     void brokerSettingsAreEmptyByDefault();
     void brokerSettingsAreRead();
+    void brokerPolicyPathIsMachineWide();
 };
 
 void TestPlankClientPolicy::omittedValueIsNotManaged()
@@ -216,6 +217,17 @@ void TestPlankClientPolicy::brokerSettingsAreRead()
     const PlankClientPolicy policy(path);
     QCOMPARE(policy.brokerAddress(), QStringLiteral("broker.example.org:29000"));
     QCOMPARE(policy.brokerPins(), (QStringList { QStringLiteral("aa"), QStringLiteral("bb") }));
+}
+
+void TestPlankClientPolicy::brokerPolicyPathIsMachineWide()
+{
+#ifdef Q_OS_WIN
+    const QString path = PlankClientPolicy::defaultBrokerConfigPath();
+    QVERIFY(path.isEmpty() || path.endsWith(QStringLiteral("/PLANK/client.conf")));
+    QVERIFY(!path.startsWith(QStringLiteral("C:/etc")) && !path.startsWith(QStringLiteral("/etc")));
+#else
+    QCOMPARE(PlankClientPolicy::defaultBrokerConfigPath(), PlankClientPolicy::defaultConfigPath());
+#endif
 }
 
 QTEST_APPLESS_MAIN(TestPlankClientPolicy)

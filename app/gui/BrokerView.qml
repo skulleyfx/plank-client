@@ -3,7 +3,6 @@ import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
 import BrokerController 1.0
-import ComputerManager 1.0
 
 Item {
     id: brokerView
@@ -18,22 +17,21 @@ Item {
 
     // Brand colours for the remote access screens only (the rest of the app
     // keeps the PLANK theme).
-    readonly property color gold: "#C9A96E"
-    readonly property color ground: "#0E0C12"
-    readonly property color offWhite: "#EFEDE8"
-    readonly property color mutedText: "#9A968F"
-    readonly property color hairline: Qt.rgba(90 / 255, 156 / 255, 230 / 255, 0.45)
-    readonly property color offlineDot: "#6B6872"
-    readonly property color errorText: "#E58A7A"
+    BrokerBrand {
+        id: brand
+    }
 
     Rectangle {
         anchors.fill: parent
-        color: brokerView.ground
+        color: brand.ground
     }
 
     // Gold primary button; outlined when secondary.
     component BrandButton: Button {
         id: brandButton
+        BrokerBrand {
+            id: buttonBrand
+        }
         property bool primary: true
         implicitHeight: 38
         leftPadding: 22
@@ -44,21 +42,24 @@ Item {
             font.weight: Font.DemiBold
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            color: !brandButton.enabled ? brokerView.mutedText :
-                   brandButton.primary ? brokerView.ground : brokerView.gold
+            color: !brandButton.enabled ? buttonBrand.mutedText :
+                   brandButton.primary ? buttonBrand.ground : buttonBrand.gold
         }
         background: Rectangle {
             radius: 2
-            color: brandButton.primary ? (!brandButton.enabled ? "#3A362F" :
-                                          brandButton.down ? "#B0925A" : brokerView.gold) : "transparent"
+            color: brandButton.primary ? (!brandButton.enabled ? buttonBrand.goldDisabled :
+                                          brandButton.down ? buttonBrand.goldPressed : buttonBrand.gold) : "transparent"
             border.width: brandButton.primary ? 0 : 1
-            border.color: brandButton.enabled ? brokerView.gold : brokerView.hairline
+            border.color: brandButton.enabled ? buttonBrand.gold : buttonBrand.hairline
             opacity: brandButton.hovered && brandButton.enabled ? 0.9 : 1
         }
     }
 
     component BrandLabel: Label {
-        color: brokerView.offWhite
+        BrokerBrand {
+            id: labelBrand
+        }
+        color: labelBrand.offWhite
     }
 
     function showStatus(text, isError) {
@@ -78,33 +79,12 @@ Item {
             showStatus(message, true)
         }
 
-        function onNoticeRaised(message) {
-            showStatus(message, true)
-        }
-
-        function onSessionEnded() {
-            ComputerManager.removeBrokerHosts()
-        }
-
         function onSignedInChanged() {
             if (BrokerController.signedIn) {
                 passwordField.clear()
                 showStatus("", false)
             }
         }
-
-        function onLeaseGranted(endpoint, port, hostName) {
-            // Bookmark the leased endpoint; the normal PLANK sign-in (Windows
-            // password + Duo) happens from the PC list, as for a LAN host.
-            ComputerManager.addBrokerHost(endpoint, port, hostName)
-            window.goBack()
-            connectedDialog.text = qsTr("%1 is reachable. Select it in the PC list to sign in to the workstation.").arg(hostName)
-            connectedDialog.open()
-        }
-    }
-
-    ErrorMessageDialog {
-        id: connectedDialog
     }
 
     Flickable {
@@ -147,7 +127,7 @@ Item {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.preferredWidth: 48
                     Layout.preferredHeight: 1
-                    color: brokerView.gold
+                    color: brand.gold
                 }
             }
 
@@ -158,7 +138,7 @@ Item {
                 visible: !BrokerController.signedIn && BrokerController.configured
                 color: "transparent"
                 border.width: 1
-                border.color: brokerView.hairline
+                border.color: brand.hairline
 
                 ColumnLayout {
                     id: signInColumn
@@ -229,7 +209,7 @@ Item {
                 visible: !BrokerController.signedIn && (userOpen || !BrokerController.configured)
                 color: "transparent"
                 border.width: 1
-                border.color: brokerView.hairline
+                border.color: brand.hairline
 
                 ColumnLayout {
                     id: settingsColumn
@@ -260,18 +240,18 @@ Item {
                         Layout.preferredHeight: 70
                         enabled: !BrokerController.managed
                         wrapMode: TextEdit.WrapAnywhere
-                        color: brokerView.offWhite
+                        color: brand.offWhite
                         text: BrokerController.brokerPins
                         background: Rectangle {
                             color: "transparent"
                             border.width: 1
-                            border.color: pinsField.activeFocus ? brokerView.gold : brokerView.hairline
+                            border.color: pinsField.activeFocus ? brand.gold : brand.hairline
                         }
                     }
                     BrandLabel {
                         visible: BrokerController.managed
                         text: qsTr("These settings are managed by your administrator.")
-                        color: brokerView.mutedText
+                        color: brand.mutedText
                     }
                     BrandButton {
                         visible: !BrokerController.managed
@@ -310,7 +290,7 @@ Item {
                     }
                     BrandLabel {
                         text: qsTr("Signed in as %1").arg(BrokerController.username)
-                        color: brokerView.mutedText
+                        color: brand.mutedText
                         elide: Label.ElideRight
                         Layout.fillWidth: true
                     }
@@ -332,13 +312,13 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 1
                 visible: BrokerController.signedIn
-                color: brokerView.hairline
+                color: brand.hairline
             }
 
             BrandLabel {
                 visible: BrokerController.signedIn && BrokerController.hosts.length === 0 && !BrokerController.busy
                 text: qsTr("No workstations are assigned to you.")
-                color: brokerView.mutedText
+                color: brand.mutedText
             }
 
             Repeater {
@@ -349,7 +329,7 @@ Item {
                     Layout.preferredHeight: 64
                     color: "transparent"
                     border.width: 1
-                    border.color: brokerView.hairline
+                    border.color: brand.hairline
 
                     RowLayout {
                         anchors.fill: parent
@@ -362,7 +342,7 @@ Item {
                             width: 10
                             height: 10
                             radius: 5
-                            color: modelData.online ? brokerView.gold : brokerView.offlineDot
+                            color: modelData.online ? brand.gold : brand.offlineDot
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -375,7 +355,7 @@ Item {
                             }
                             BrandLabel {
                                 text: modelData.state + (modelData.online || modelData.reason === "" ? "" : " (" + modelData.reason + ")")
-                                color: brokerView.mutedText
+                                color: brand.mutedText
                                 elide: Label.ElideRight
                                 Layout.fillWidth: true
                             }
@@ -401,7 +381,7 @@ Item {
                 text: brokerView.statusText
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter
-                color: brokerView.statusIsError ? brokerView.errorText : brokerView.mutedText
+                color: brokerView.statusIsError ? brand.errorText : brand.mutedText
             }
         }
     }

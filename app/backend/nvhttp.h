@@ -148,6 +148,18 @@ public:
 
     void setPlankSessionToken(QString sessionToken);
 
+    // Remote access (broker lease): require the TLS leaf certificate of this
+    // host to hash (SHA-256 over the DER) to this lower-case hex value, in
+    // every request, before any credential or token is sent. An empty value
+    // clears the pin. A mismatch fails the request.
+    void setPinnedCertificateSha256(const QString& sha256Hex);
+
+    // Endpoints that were leased by the broker. Any NvHTTP created for
+    // address:port picks the pin up in setAddress(), including the
+    // address-only instances used for polling and sign-in. Thread safe.
+    static void registerPinnedEndpoint(const NvAddress& address, const QString& sha256Hex);
+    static void unregisterPinnedEndpoint(const NvAddress& address);
+
     // onMessage receives host informational messages, such as a DUO push
     // notice, while authentication is in progress.
     // resumeTicket, when given, is sent if non-empty and replaced with the
@@ -228,6 +240,8 @@ private:
     void
     handleSslErrors(QNetworkReply* reply, const QList<QSslError>& errors);
 
+    bool pinAccepts(const QSslConfiguration& configuration) const;
+
     QNetworkReply*
     openConnection(QUrl baseUrl,
                    QString command,
@@ -242,6 +256,7 @@ private:
     NvAddress m_Address;
     QNetworkAccessManager* m_Nam;
     QString m_SessionToken;
+    QByteArray m_PinnedCertificateSha256; // raw digest; empty = not pinned
     // From /serverinfo; picks the Mac host's launch and display schemas.
     QString m_PlankHostVersion;
     // Launch schema 7 only; cleared whenever the session token changes.
