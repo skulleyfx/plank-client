@@ -290,6 +290,24 @@ ApplicationWindow {
             }
 
             NavigableToolButton {
+                id: remoteButton
+                visible: qmltypeof(stackView.currentItem, "PcView")
+
+                iconSource: "qrc:/res/baseline-lock-24px.svg"
+
+                ToolTip.delay: 1000
+                ToolTip.timeout: 3000
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Remote access")
+
+                onClicked: navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+
+                Keys.onDownPressed: {
+                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                }
+            }
+
+            NavigableToolButton {
                 id: settingsButton
 
                 iconSource:  "qrc:/res/settings.svg"

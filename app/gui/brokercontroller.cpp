@@ -1,0 +1,464 @@
+#include "brokercontroller.h"
+
+#include "settings/plankclientpolicy.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QPointer>
+#include <QSettings>
+#include <QThreadPool>
+#include <QVariantMap>
+#include <QtDebug>
+
+#define SER_BROKER_ADDRESS "broker/address"
+#define SER_BROKER_PINS "broker/pins"
+
+namespace {
+qint64 nowMs()
+{
+    return QDateTime::currentMSecsSinceEpoch();
+}
+}
+
+BrokerController::BrokerController(QObject* parent)
+    : QObject(parent)
+{
+    loadSettings();
+
+    m_KeepaliveTimer.setSingleShot(true);
+    connect(&m_KeepaliveTimer, &QTimer::timeout, this, &BrokerController::sendKeepalive);
+
+    // Best effort: end the broker session (and its leases) when the client
+    // quits. Short timeout so quitting is never held up by the network.
+    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this]() {
+        if (m_Token.isEmpty()) {
+            return;
+        }
+        PlankBrokerClient::Config config = clientConfig();
+        config.requestTimeoutMs = 3000;
+        try {
+            PlankBrokerClient(config).logout(m_Token);
+        } catch (const PlankBrokerError&) {
+            // The session also expires on the broker by itself.
+        }
+        clearSession();
+    });
+}
+
+PlankBrokerClient::Config BrokerController::clientConfig() const
+{
+    PlankBrokerClient::Config config;
+    config.host = m_Host;
+    config.port = m_Port;
+    config.pins = m_Pins;
+    return config;
+}
+
+void BrokerController::loadSettings()
+{
+    QString host;
+    quint16 port = PlankBroker::DefaultPort;
+    QStringList pins;
+
+    // The admin policy file wins over anything entered here.
+    const PlankClientPolicy policy;
+    QString address = policy.brokerAddress();
+    QStringList policyPins = policy.brokerPins();
+    m_Managed = !address.isEmpty() || !policyPins.isEmpty();
+
+    if (m_Managed) {
+        pins = PlankBroker::normalizePins(policyPins);
+    }
+    else {
+        QSettings settings;
+        address = settings.value(SER_BROKER_ADDRESS).toString();
+        pins = PlankBroker::parsePinList(settings.value(SER_BROKER_PINS).toString());
+    }
+
+    if (!PlankBroker::parseBrokerAddress(address, host, port)) {
+        host.clear();
+        port = PlankBroker::DefaultPort;
+    }
+
+    m_Host = host;
+    m_Port = port;
+    m_Pins = pins;
+}
+
+bool BrokerController::configured() const
+{
+    return !m_Host.isEmpty() && m_Port != 0 && !m_Pins.isEmpty();
+}
+
+QString BrokerController::brokerAddress() const
+{
+    return m_Host.isEmpty() ? QString() : PlankBroker::formatBrokerAddress(m_Host, m_Port);
+}
+
+QString BrokerController::saveSettings(QString address, QString pins)
+{
+    if (m_Managed) {
+        return tr("The broker settings are managed by your administrator and cannot be changed here.");
+    }
+    if (signedIn()) {
+        return tr("Sign out before changing the broker settings.");
+    }
+
+    QString host;
+    quint16 port = PlankBroker::DefaultPort;
+    const bool noAddress = address.trimmed().isEmpty();
+    if (!noAddress && !PlankBroker::parseBrokerAddress(address, host, port)) {
+        return tr("The broker address must be a host name or IPv4 address, optionally with :port (for example broker.example.org:29000).");
+    }
+
+    QStringList rejected;
+    const QStringList parsedPins = PlankBroker::parsePinList(pins, &rejected);
+    if (!rejected.isEmpty()) {
+        return tr("A broker key is not a SHA-256 value (64 hex digits, colons allowed): %1").arg(rejected.first());
+    }
+
+    QSettings settings;
+    if (noAddress && parsedPins.isEmpty()) {
+        settings.remove(SER_BROKER_ADDRESS);
+        settings.remove(SER_BROKER_PINS);
+    }
+    else {
+        settings.setValue(SER_BROKER_ADDRESS, noAddress ? QString() : PlankBroker::formatBrokerAddress(host, port));
+        settings.setValue(SER_BROKER_PINS, parsedPins.join(QLatin1Char('\n')));
+    }
+
+    loadSettings();
+    emit settingsChanged();
+    return QString();
+}
+
+void BrokerController::setBusy(bool busy)
+{
+    if (m_Busy != busy) {
+        m_Busy = busy;
+        emit busyChanged();
+    }
+}
+
+// Forget the session without telling the broker.
+void BrokerController::clearSession()
+{
+    stopKeepalive();
+    ++m_Generation;
+    m_Token.fill(QChar('\0'));
+    m_Token.clear();
+    m_Username.clear();
+    m_Hosts.clear();
+    m_Busy = false;
+    emit signedInChanged();
+    emit hostsChanged();
+    emit busyChanged();
+    emit sessionEnded();
+}
+
+void BrokerController::signOutLocally(const QString& message)
+{
+    const bool wasSignedIn = signedIn();
+    clearSession();
+    if (wasSignedIn && !message.isEmpty()) {
+        emit noticeRaised(message);
+    }
+}
+
+void BrokerController::handleBearerFailure(const PlankBrokerError::Kind kind, int retryAfter)
+{
+    const PlankBrokerError error(kind, retryAfter);
+    if (kind == PlankBrokerError::SessionExpired) {
+        signOutLocally(error.userMessage());
+    }
+    else {
+        emit errorOccurred(error.userMessage());
+    }
+}
+
+void BrokerController::signIn(QString username, QString password)
+{
+    if (m_Busy || signedIn()) {
+        password.fill(QChar('\0'));
+        return;
+    }
+
+    username = PlankBroker::normalizeUsername(username);
+    if (!configured()) {
+        password.fill(QChar('\0'));
+        emit signInFailed(PlankBrokerError(PlankBrokerError::NotConfigured).userMessage());
+        return;
+    }
+    if (!PlankBroker::isValidUsername(username) || password.isEmpty()) {
+        password.fill(QChar('\0'));
+        emit signInFailed(tr("Enter your username and password."));
+        return;
+    }
+
+    setBusy(true);
+    const PlankBrokerClient::Config config = clientConfig();
+    const quint64 generation = m_Generation;
+    QPointer<BrokerController> self(this);
+    QThreadPool::globalInstance()->start([self, config, generation, username, password]() mutable {
+        int failureKind = -1;
+        int retryAfter = 0;
+        PlankBroker::AuthReply reply;
+        try {
+            reply = PlankBrokerClient(config).signIn(username, password);
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
+        }
+        password.fill(QChar('\0'));
+        QMetaObject::invokeMethod(qApp, [self, generation, username, failureKind, retryAfter, reply]() {
+            if (!self || self->m_Generation != generation) {
+                return;
+            }
+            self->setBusy(false);
+            if (failureKind >= 0) {
+                emit self->signInFailed(PlankBrokerError(static_cast<PlankBrokerError::Kind>(failureKind),
+                                                         retryAfter).userMessage());
+                return;
+            }
+            self->m_Token = reply.sessionToken;
+            self->m_Username = reply.username.isEmpty() ? username : reply.username;
+            emit self->signedInChanged();
+            self->refreshHosts();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void BrokerController::signOut()
+{
+    const QString token = m_Token;
+    const PlankBrokerClient::Config config = clientConfig();
+    clearSession();
+    if (token.isEmpty()) {
+        return;
+    }
+    // Tell the broker so it drops the session and its relay leases. Failure
+    // is harmless: the session expires there by itself.
+    QThreadPool::globalInstance()->start([config, token]() {
+        try {
+            PlankBrokerClient(config).logout(token);
+        } catch (const PlankBrokerError&) {
+        }
+    });
+}
+
+void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
+{
+    QVariantList list;
+    for (const PlankBroker::Host& host : hosts) {
+        QString state = host.online ? tr("Online") : tr("Offline");
+        if (host.online && !host.inUseBy.isEmpty()) {
+            state = tr("Online, in use by %1").arg(host.inUseBy);
+        }
+        else if (host.online && host.busy) {
+            state = tr("Online, in use");
+        }
+        QVariantMap entry;
+        entry.insert(QStringLiteral("id"), host.id);
+        entry.insert(QStringLiteral("name"), host.name);
+        entry.insert(QStringLiteral("online"), host.online);
+        entry.insert(QStringLiteral("busy"), host.busy);
+        entry.insert(QStringLiteral("inUseBy"), host.inUseBy);
+        entry.insert(QStringLiteral("connectable"), host.connectable);
+        entry.insert(QStringLiteral("reason"), host.reason);
+        entry.insert(QStringLiteral("state"), state);
+        list.append(entry);
+    }
+    m_Hosts = list;
+    emit hostsChanged();
+}
+
+void BrokerController::refreshHosts()
+{
+    if (m_Busy || !signedIn()) {
+        return;
+    }
+
+    setBusy(true);
+    const PlankBrokerClient::Config config = clientConfig();
+    const QString token = m_Token;
+    const quint64 generation = m_Generation;
+    QPointer<BrokerController> self(this);
+    QThreadPool::globalInstance()->start([self, config, token, generation]() {
+        int failureKind = -1;
+        int retryAfter = 0;
+        QVector<PlankBroker::Host> hosts;
+        try {
+            hosts = PlankBrokerClient(config).hosts(token);
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, failureKind, retryAfter, hosts]() {
+            if (!self || self->m_Generation != generation) {
+                return;
+            }
+            self->setBusy(false);
+            if (failureKind >= 0) {
+                self->handleBearerFailure(static_cast<PlankBrokerError::Kind>(failureKind), retryAfter);
+                return;
+            }
+            self->applyHosts(hosts);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void BrokerController::connectHost(QString hostId)
+{
+    if (m_Busy || !signedIn()) {
+        return;
+    }
+
+    QString hostName = hostId;
+    for (const QVariant& value : std::as_const(m_Hosts)) {
+        const QVariantMap entry = value.toMap();
+        if (entry.value(QStringLiteral("id")).toString() == hostId) {
+            hostName = entry.value(QStringLiteral("name")).toString();
+            break;
+        }
+    }
+
+    setBusy(true);
+    const PlankBrokerClient::Config config = clientConfig();
+    const QString token = m_Token;
+    const quint64 generation = m_Generation;
+    QPointer<BrokerController> self(this);
+    QThreadPool::globalInstance()->start([self, config, token, generation, hostId, hostName]() {
+        int failureKind = -1;
+        int retryAfter = 0;
+        PlankBroker::Lease lease;
+        try {
+            lease = PlankBrokerClient(config).connect(token, hostId);
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, hostId, hostName, failureKind, retryAfter, lease]() {
+            if (!self || self->m_Generation != generation) {
+                return;
+            }
+            self->setBusy(false);
+            if (failureKind >= 0) {
+                self->handleBearerFailure(static_cast<PlankBrokerError::Kind>(failureKind), retryAfter);
+                return;
+            }
+            // One lease at a time: connecting elsewhere lets the old one lapse.
+            self->startKeepalive(hostId, lease.expiresIn);
+            self->m_LeaseHostName = hostName;
+            // The leased endpoint:port serves PLANK TCP and UDP on the same
+            // port; the host then asks for the usual PLANK sign-in (Windows
+            // password + Duo), exactly as for a LAN bookmark.
+            emit self->leaseGranted(lease.endpoint, lease.port, hostName);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void BrokerController::releaseLease()
+{
+    stopKeepalive();
+}
+
+void BrokerController::startKeepalive(const QString& hostId, int expiresIn)
+{
+    m_KeepaliveTimer.stop();
+    ++m_LeaseSerial;
+    m_KeepaliveInFlight = false;
+    m_LeaseHostId = hostId;
+    m_Schedule.start(nowMs(), expiresIn);
+    emit leaseChanged();
+    scheduleKeepalive();
+}
+
+void BrokerController::stopKeepalive()
+{
+    m_KeepaliveTimer.stop();
+    ++m_LeaseSerial;
+    m_KeepaliveInFlight = false;
+    m_Schedule.stop();
+    if (!m_LeaseHostId.isEmpty()) {
+        m_LeaseHostId.clear();
+        m_LeaseHostName.clear();
+        emit leaseChanged();
+    }
+}
+
+void BrokerController::scheduleKeepalive()
+{
+    const qint64 delay = m_Schedule.nextDelayMs(nowMs());
+    if (delay < 0) {
+        if (m_Schedule.active()) {
+            qWarning() << "Remote access: lease keepalive missed the granted deadline";
+            emit noticeRaised(tr("Remote access to this workstation could not be renewed. "
+                                 "An existing connection may continue; check the network and connect again before reconnecting."));
+        }
+        stopKeepalive();
+        return;
+    }
+    m_KeepaliveTimer.start(static_cast<int>(delay));
+}
+
+void BrokerController::sendKeepalive()
+{
+    if (m_KeepaliveInFlight || !m_Schedule.active() || m_LeaseHostId.isEmpty() || m_Token.isEmpty()) {
+        return;
+    }
+    if (m_Schedule.nextDelayMs(nowMs()) != 0) {
+        scheduleKeepalive();
+        return;
+    }
+
+    m_KeepaliveInFlight = true;
+    const qint64 startedMs = nowMs();
+    const PlankBrokerClient::Config config = clientConfig();
+    const QString token = m_Token;
+    const QString hostId = m_LeaseHostId;
+    const quint64 generation = m_Generation;
+    const quint64 serial = m_LeaseSerial;
+    QPointer<BrokerController> self(this);
+    QThreadPool::globalInstance()->start([self, config, token, hostId, generation, serial, startedMs]() {
+        int failureKind = -1;
+        int retryAfter = 0;
+        int expiresIn = 0;
+        try {
+            expiresIn = PlankBrokerClient(config).keepalive(token, hostId);
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, serial, startedMs, failureKind, retryAfter, expiresIn]() {
+            if (!self || self->m_Generation != generation || self->m_LeaseSerial != serial) {
+                return;
+            }
+            self->m_KeepaliveInFlight = false;
+            if (failureKind < 0) {
+                self->m_Schedule.recordSuccess(startedMs, expiresIn);
+                self->scheduleKeepalive();
+                return;
+            }
+            const auto kind = static_cast<PlankBrokerError::Kind>(failureKind);
+            if (kind == PlankBrokerError::SessionExpired) {
+                self->signOutLocally(PlankBrokerError(kind).userMessage());
+            }
+            else if (kind == PlankBrokerError::Denied || kind == PlankBrokerError::NotConfigured ||
+                     kind == PlankBrokerError::Tls) {
+                // Terminal: the lease is gone or access was withdrawn. An
+                // already established stream is not interrupted by this.
+                qWarning() << "Remote access: lease keepalive rejected; kind" << failureKind;
+                self->emit noticeRaised(kind == PlankBrokerError::Denied ?
+                    tr("Remote access to this workstation ended or is no longer authorized. "
+                       "An existing connection may continue; connect again before reconnecting.") :
+                    PlankBrokerError(kind).userMessage());
+                self->stopKeepalive();
+            }
+            else {
+                // Network trouble or a short outage: retry within the lease window.
+                self->m_Schedule.recordFailure(nowMs());
+                self->scheduleKeepalive();
+            }
+        }, Qt::QueuedConnection);
+    });
+}

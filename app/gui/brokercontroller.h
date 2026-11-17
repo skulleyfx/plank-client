@@ -1,0 +1,116 @@
+#pragma once
+
+#include "backend/plankbroker.h"
+#include "backend/plankbrokerclient.h"
+
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+#include <QVariantList>
+
+// QML-facing state machine for PLANK "Remote access" (broker) mode:
+// broker settings, password sign-in, the host list, connect through a leased
+// relay endpoint, lease keepalive and sign-out.
+//
+// Optional: nothing happens until a broker address and at least one SPKI pin
+// are configured, and the direct LAN bookmarks never go through this class.
+//
+// The session token lives in memory only and is wiped on sign-out. No
+// password is ever stored; the password is held for the one sign-in request.
+//
+// All network calls run on the global thread pool (PlankBrokerClient blocks);
+// results come back on the UI thread. A generation counter drops results that
+// arrive after a sign-out.
+class BrokerController : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool configured READ configured NOTIFY settingsChanged)
+    Q_PROPERTY(bool managed READ managed NOTIFY settingsChanged)
+    Q_PROPERTY(QString brokerAddress READ brokerAddress NOTIFY settingsChanged)
+    Q_PROPERTY(QString brokerPins READ brokerPins NOTIFY settingsChanged)
+    Q_PROPERTY(bool signedIn READ signedIn NOTIFY signedInChanged)
+    Q_PROPERTY(QString username READ username NOTIFY signedInChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
+    Q_PROPERTY(QString leaseHostId READ leaseHostId NOTIFY leaseChanged)
+
+public:
+    explicit BrokerController(QObject* parent = nullptr);
+
+    bool configured() const;
+    // True when the address/pins come from the admin policy file and are
+    // therefore read-only here.
+    bool managed() const { return m_Managed; }
+    QString brokerAddress() const;
+    QString brokerPins() const { return m_Pins.join(QLatin1Char('\n')); }
+    bool signedIn() const { return !m_Token.isEmpty(); }
+    QString username() const { return m_Username; }
+    bool busy() const { return m_Busy; }
+    QVariantList hosts() const { return m_Hosts; }
+    QString leaseHostId() const { return m_LeaseHostId; }
+
+    // Validates and stores the broker address (host or host:port, default
+    // 29000) and the SPKI SHA-256 pin list. Returns an error text, or an
+    // empty string on success. Refused while the policy file manages them.
+    Q_INVOKABLE QString saveSettings(QString address, QString pins);
+
+    // Lower-cases the user name and signs in with the password only.
+    Q_INVOKABLE void signIn(QString username, QString password);
+    Q_INVOKABLE void signOut();
+    Q_INVOKABLE void refreshHosts();
+    // Asks the broker for a lease; on success leaseGranted() carries the
+    // endpoint to bookmark and sign in to with the normal PLANK flow.
+    Q_INVOKABLE void connectHost(QString hostId);
+    // Stops renewing the lease (it lapses on its own); stays signed in.
+    Q_INVOKABLE void releaseLease();
+
+signals:
+    void settingsChanged();
+    void signedInChanged();
+    void busyChanged();
+    void hostsChanged();
+    void leaseChanged();
+
+    // The sign-in failed or the session ended; text is user-facing.
+    void signInFailed(QString message);
+    // Any other failure (host list, connect, keepalive); text is user-facing.
+    void errorOccurred(QString message);
+    // Non-fatal notice (lease lapsed, signed out elsewhere).
+    void noticeRaised(QString message);
+    // A lease is held for hostName at endpoint:port (UI thread).
+    void leaseGranted(QString endpoint, int port, QString hostName);
+    // The session ended (sign-out, expiry); transient bookmarks should go.
+    void sessionEnded();
+
+private:
+    PlankBrokerClient::Config clientConfig() const;
+    void loadSettings();
+    void setBusy(bool busy);
+    void clearSession();
+    void signOutLocally(const QString& message);
+    void applyHosts(const QVector<PlankBroker::Host>& hosts);
+    void startKeepalive(const QString& hostId, int expiresIn);
+    void stopKeepalive();
+    void scheduleKeepalive();
+    void sendKeepalive();
+    void handleBearerFailure(const PlankBrokerError::Kind kind, int retryAfter);
+
+    QString m_Host;
+    quint16 m_Port = PlankBroker::DefaultPort;
+    QStringList m_Pins;
+    bool m_Managed = false;
+
+    QString m_Token;
+    QString m_Username;
+    bool m_Busy = false;
+    QVariantList m_Hosts;
+    quint64 m_Generation = 0;
+
+    QString m_LeaseHostId;
+    QString m_LeaseHostName;
+    quint64 m_LeaseSerial = 0;
+    bool m_KeepaliveInFlight = false;
+    QTimer m_KeepaliveTimer;
+    PlankBroker::KeepaliveSchedule m_Schedule;
+};

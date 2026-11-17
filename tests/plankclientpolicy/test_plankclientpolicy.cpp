@@ -21,6 +21,8 @@ private slots:
     void relayWakeDefaultsOff();
     void relayWakeOptIn_data();
     void relayWakeOptIn();
+    void brokerSettingsAreEmptyByDefault();
+    void brokerSettingsAreRead();
 };
 
 void TestPlankClientPolicy::omittedValueIsNotManaged()
@@ -189,6 +191,31 @@ void TestPlankClientPolicy::relayWakeOptIn()
     settings.remove(QStringLiteral("network/relay_wake_enabled"));
     settings.sync();
     QVERIFY(!policy.relayWakeEnabled());
+}
+
+void TestPlankClientPolicy::brokerSettingsAreEmptyByDefault()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const PlankClientPolicy policy(directory.filePath(QStringLiteral("client.conf")));
+    QVERIFY(policy.brokerAddress().isEmpty());
+    QVERIFY(policy.brokerPins().isEmpty());
+}
+
+void TestPlankClientPolicy::brokerSettingsAreRead()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("client.conf"));
+    {
+        QSettings settings(path, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("broker/address"), QStringLiteral(" broker.example.org:29000 "));
+        settings.setValue(QStringLiteral("broker/pins"),
+                          QStringList { QStringLiteral("aa"), QStringLiteral("bb") });
+    }
+    const PlankClientPolicy policy(path);
+    QCOMPARE(policy.brokerAddress(), QStringLiteral("broker.example.org:29000"));
+    QCOMPARE(policy.brokerPins(), (QStringList { QStringLiteral("aa"), QStringLiteral("bb") }));
 }
 
 QTEST_APPLESS_MAIN(TestPlankClientPolicy)

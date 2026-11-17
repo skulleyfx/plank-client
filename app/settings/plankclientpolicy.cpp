@@ -1,6 +1,8 @@
 #include "plankclientpolicy.h"
 
+#include <QMetaType>
 #include <QSettings>
+#include <QVariant>
 #include <QtDebug>
 
 PlankClientPolicy::PlankClientPolicy(const QString& configPath)
@@ -56,6 +58,27 @@ quint16 PlankClientPolicy::relayWakePort() const
     return configuredPort(QStringLiteral("network/relay_wake_port"),
                           BuiltInRelayWakePort,
                           QStringLiteral("PLANK Relay wake"));
+}
+
+QString PlankClientPolicy::brokerAddress() const
+{
+    QSettings policy(m_ConfigPath, QSettings::IniFormat);
+    return policy.value(QStringLiteral("broker/address")).toString().trimmed();
+}
+
+QStringList PlankClientPolicy::brokerPins() const
+{
+    QSettings policy(m_ConfigPath, QSettings::IniFormat);
+    // An INI list with commas comes back as a QStringList; a plain value as one string.
+    const QVariant value = policy.value(QStringLiteral("broker/pins"));
+    QStringList pins;
+    if (value.metaType().id() == QMetaType::QStringList) {
+        pins = value.toStringList();
+    }
+    else if (!value.isNull()) {
+        pins.append(value.toString());
+    }
+    return pins;
 }
 
 quint16 PlankClientPolicy::configuredPort(const QString& key, quint16 fallback,

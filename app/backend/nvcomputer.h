@@ -110,6 +110,10 @@ public:
     };
 
     // Ephemeral traits
+    // True for a bookmark created from a broker lease (remote access). It
+    // names a leased relay port that changes with every connect, so it is
+    // never written to the saved host list.
+    bool brokerLease = false;
     ComputerState state;
     AuthorizationState authorizationState;
     NvAddress activeAddress;

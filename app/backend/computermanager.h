@@ -235,6 +235,14 @@ public:
                                         int captureSource = 0,
                                         QVariantList profileBitratesKbps = QVariantList());
 
+    // Remote access: a transient bookmark for a leased relay endpoint
+    // (endpoint:port). Never persisted. Reuses the bookmark when the same
+    // endpoint:port is already known. Safe to call from the UI thread.
+    Q_INVOKABLE void addBrokerHost(QString endpoint, int port, QString nickname);
+
+    // Remote access: drop every transient broker bookmark (sign-out).
+    Q_INVOKABLE void removeBrokerHosts();
+
     bool editManualBookmark(NvComputer* computer, QString address, QString nickname,
                             QString scalingMode,
                             QString hostLayout, QString virtualMode1,

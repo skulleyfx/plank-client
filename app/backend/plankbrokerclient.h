@@ -1,0 +1,101 @@
+#pragma once
+
+#include "plankbroker.h"
+
+#include <QByteArray>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include <exception>
+
+// Blocking HTTPS client for the PLANK broker public API. Each request uses a
+// fresh QNetworkAccessManager and a local event loop, so calls are safe from
+// any worker thread and a TLS session is never reused across a trust decision.
+//
+// Trust: TLS 1.3 only; the broker leaf is accepted if and only if its SPKI
+// SHA-256 matches one configured pin. WebPKI, host name and expiry are not
+// consulted and verification is never disabled. An empty pin list refuses to
+// connect.
+//
+// Ported from the Fernweh client (Finn Jaeger), without device-bound
+// sessions, passkeys, enrolment, diagnostics or downloads.
+class PlankBrokerError : public std::exception
+{
+public:
+    enum Kind {
+        NotConfigured,   // no valid pin / host
+        Network,         // unreachable, timeout
+        Tls,             // pin mismatch, not TLS 1.3
+        Denied,          // generic auth failure / host not admitted
+        RateLimited,     // HTTP 429, see retryAfter()
+        SessionExpired,  // bearer rejected; sign in again
+        Unavailable,     // host temporarily offline
+        Protocol,        // malformed reply
+        ExtraStep,       // broker wants a code / passkey this client cannot give
+        AdmissionToken,  // broker issued a host admission token (not supported)
+    };
+
+    PlankBrokerError(Kind kind, int retryAfter = 0) : m_Kind(kind), m_RetryAfter(retryAfter) {}
+
+    Kind kind() const { return m_Kind; }
+    int retryAfter() const { return m_RetryAfter; }
+    const char* what() const noexcept override { return "PLANK broker request failed"; }
+
+    // Deliberately generic, user-facing text; no broker-supplied strings.
+    QString userMessage() const;
+
+private:
+    Kind m_Kind;
+    int m_RetryAfter;
+};
+
+class PlankBrokerClient
+{
+public:
+    struct Config {
+        QString host;
+        quint16 port = PlankBroker::DefaultPort;
+        QStringList pins;
+        int requestTimeoutMs = 0; // 0 = built-in per request kind
+    };
+
+    explicit PlankBrokerClient(Config config);
+
+    const Config& config() const { return m_Config; }
+
+    // Throws PlankBrokerError::NotConfigured unless host and >=1 valid pin.
+    void checkConfigured() const;
+
+    // Password-only sign-in: auth/start {"username"}, then auth/respond with
+    // the password for the "secret" prompt. Returns the authenticated reply.
+    // Throws Denied (wrong credentials, unknown user), RateLimited,
+    // ExtraStep (the broker asked for a code or passkey, or a second
+    // challenge), Tls, Network or Protocol. The password is only held in the
+    // JSON body of the one respond request and is wiped afterwards.
+    PlankBroker::AuthReply signIn(const QString& username, QString password) const;
+
+    // Bearer calls.
+    QVector<PlankBroker::Host> hosts(const QString& sessionToken) const;
+    // Leased endpoint for a host. Throws AdmissionToken when the broker
+    // issued a host admission token (PLANK hosts use admission "none").
+    PlankBroker::Lease connect(const QString& sessionToken, const QString& hostId) const;
+    // Returns the seconds the lease now lasts.
+    int keepalive(const QString& sessionToken, const QString& hostId) const;
+    void logout(const QString& sessionToken) const;
+
+    struct Response {
+        int status = 0;
+        QByteArray body;
+    };
+
+private:
+    Response request(const QByteArray& method, const QString& path,
+                     const QJsonObject* body, const QString& sessionToken) const;
+    static void throwForBearerStatus(int status, const QByteArray& body);
+    PlankBroker::AuthReply sendAuth(const QString& path, const QJsonObject& body) const;
+
+    Config m_Config;
+};

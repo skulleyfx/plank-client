@@ -378,6 +378,10 @@ void DelayedFlushThread::run() {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
                 int i = 0;
                 for (const NvComputer* computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                    if (computer->brokerLease) {
+                        // Transient remote access bookmark: never saved.
+                        continue;
+                    }
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, false);
                 }
@@ -391,6 +395,10 @@ void DelayedFlushThread::run() {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
                 int i = 0;
                 for (const NvComputer* computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                    if (computer->brokerLease) {
+                        // Transient remote access bookmark: never saved.
+                        continue;
+                    }
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, true);
                 }
@@ -553,6 +561,11 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
 
 void ComputerManager::saveHost(NvComputer *computer)
 {
+    // A broker lease bookmark is never persisted
+    if (computer->brokerLease) {
+        return;
+    }
+
     // If no serializable properties changed, don't bother saving hosts
     QMutexLocker lock(&m_DelayedFlushMutex);
     QReadLocker computerLock(&computer->lock);
@@ -1060,6 +1073,61 @@ void ComputerManager::addNewHostManually(QString address, QString nickname,
     }
     else {
         emit computerAddCompleted(false);
+    }
+}
+
+void ComputerManager::addBrokerHost(QString endpoint, int port, QString nickname)
+{
+    if (endpoint.trimmed().isEmpty() || port < 1 || port > 65535) {
+        emit computerAddCompleted(false);
+        return;
+    }
+
+    const NvAddress address(endpoint.trimmed(), static_cast<uint16_t>(port));
+    if (nickname.trimmed().isEmpty()) {
+        nickname = address.address();
+    }
+
+    NvComputer* bookmark = nullptr;
+    {
+        QWriteLocker lock(&m_Lock);
+        for (NvComputer* computer : m_KnownHosts) {
+            QReadLocker computerLock(&computer->lock);
+            if (computer->manualAddress == address) {
+                bookmark = computer;
+                break;
+            }
+        }
+
+        if (bookmark == nullptr) {
+            // Remote links are narrower than the LAN: start from the 8-bit
+            // 4:2:0 profile with the stock bitrates.
+            bookmark = new NvComputer(address, nickname.trimmed(),
+                                      StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420,
+                                      0, StreamingPreferences::plankDefaultProfileBitrates());
+            bookmark->brokerLease = true;
+            m_KnownHosts[bookmark->uuid] = bookmark;
+            startPollingComputer(bookmark);
+        }
+    }
+
+    emit computerStateChanged(bookmark);
+    emit computerAddCompleted(true);
+}
+
+void ComputerManager::removeBrokerHosts()
+{
+    QVector<NvComputer*> doomed;
+    {
+        QReadLocker lock(&m_Lock);
+        for (NvComputer* computer : std::as_const(m_KnownHosts)) {
+            if (computer->brokerLease) {
+                doomed.append(computer);
+            }
+        }
+    }
+    for (NvComputer* computer : std::as_const(doomed)) {
+        deleteHost(computer);
     }
 }
 

@@ -267,6 +267,8 @@ SOURCES += \
     backend/plankcertificate.cpp \
     backend/computermanager.cpp \
     backend/relaywakeclient.cpp \
+    backend/plankbrokerclient.cpp \
+    gui/brokercontroller.cpp \
     cli/commandlineparser.cpp \
     cli/startstream.cpp \
     settings/plankclientpolicy.cpp \
@@ -309,6 +311,9 @@ HEADERS += \
     backend/plankndipanel.h \
     backend/computermanager.h \
     backend/relaywakeclient.h \
+    backend/plankbroker.h \
+    backend/plankbrokerclient.h \
+    gui/brokercontroller.h \
     cli/commandlineparser.h \
     cli/startstream.h \
     settings/streamingpreferences.h \
