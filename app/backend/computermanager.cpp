@@ -1160,6 +1160,7 @@ void ComputerManager::retireBrokerHosts()
     QVector<NvComputer*> retired;
     {
         QWriteLocker lock(&m_Lock);
+        m_BrokerTargetUuid.clear();
         for (auto it = m_KnownHosts.begin(); it != m_KnownHosts.end();) {
             NvComputer* computer = it.value();
             if (!computer->brokerLease) {
@@ -1252,7 +1253,7 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
     }
 
     NvComputer* bookmark = nullptr;
-    QString clashingName;
+    bool sameAddressEntry = false;
     {
         QWriteLocker lock(&m_Lock);
         // Remote links are narrower than the LAN: start from the 8-bit
@@ -1263,9 +1264,10 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
         NvComputer* existing = m_KnownHosts.value(candidate->uuid);
         if (existing != nullptr) {
             // An ordinary bookmark already uses this address and port (for
-            // example the office LAN route). It is left untouched.
-            QReadLocker existingLock(&existing->lock);
-            clashingName = existing->name;
+            // example the office LAN route). It is left untouched and is
+            // the entry to connect to.
+            sameAddressEntry = true;
+            m_BrokerTargetUuid = existing->uuid;
             delete candidate;
         }
         else {
@@ -1275,17 +1277,23 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
             bookmark->brokerHostCertSha256 = hostCertSha256.trimmed().toLower();
             NvHTTP::registerPinnedEndpoint(address, bookmark->brokerHostCertSha256);
             m_KnownHosts[bookmark->uuid] = bookmark;
+            m_BrokerTargetUuid = bookmark->uuid;
             startPollingComputer(bookmark);
         }
     }
 
-    if (bookmark == nullptr) {
-        return tr("This workstation is already in your PC list as \"%1\" at the same address. Use that entry.")
-                .arg(clashingName);
+    if (sameAddressEntry) {
+        return QString();
     }
 
     emit computerStateChanged(bookmark);
     return QString();
+}
+
+QString ComputerManager::brokerTargetUuid()
+{
+    QReadLocker lock(&m_Lock);
+    return m_BrokerTargetUuid;
 }
 
 void ComputerManager::removeBrokerHosts()

@@ -243,11 +243,18 @@ public:
     // hostCertSha256 is the broker-vouched hex SHA-256 of the host's TLS leaf
     // certificate; every request to this endpoint must match it.
     // Returns an empty string on success, otherwise a user-facing reason.
+    // On success brokerTargetUuid() names the entry to connect to: the new
+    // bookmark, or the saved entry with the same uuid at the same address
+    // (direct route), which is then left untouched.
     Q_INVOKABLE QString addBrokerHost(QString hostId, QString endpoint, int port,
                                       QString nickname, QString hostCertSha256);
 
     // Remote access: drop every transient broker bookmark (sign-out).
     Q_INVOKABLE void removeBrokerHosts();
+
+    // Remote access: uuid of the entry the last granted lease connects to;
+    // empty when there is none (cleared with the broker bookmarks).
+    QString brokerTargetUuid();
 
     bool editManualBookmark(NvComputer* computer, QString address, QString nickname,
                             QString scalingMode,
@@ -322,6 +329,7 @@ private:
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;
     QVector<NvComputer*> m_RetiredBrokerHosts; // protected by m_Lock; freed at exit
+    QString m_BrokerTargetUuid; // protected by m_Lock
     QMutex m_ReconnectCredentialLock;
     QSet<NvComputer*> m_RetiredForCredentials; // guarded by m_ReconnectCredentialLock
     QMap<NvComputer*, QPair<QString, QString>> m_ReconnectCredentials;

@@ -48,6 +48,15 @@ public:
     // The current row of the computer with this key, or -1 when it is gone.
     Q_INVOKABLE int indexOfComputerKey(const QString& key) const;
 
+    // Remote access: the connect target of the last granted lease, as an
+    // index usable with the other calls (-1 when there is none). It may be
+    // the hidden transient bookmark, which is not a row of this model.
+    Q_INVOKABLE int brokerTargetIndex();
+
+    // 0 not known yet, 1 offline, 2 online and signed out, 3 online and
+    // signed in, -1 no such computer.
+    Q_INVOKABLE int connectState(int computerIndex);
+
     Q_INVOKABLE void renameComputer(int computerIndex, QString name);
 
     Q_INVOKABLE void requestRelayWake(int computerIndex);
@@ -109,6 +118,11 @@ signals:
     void ndiSwitchCompleted(QVariant error);
 
 private:
+    // The row after the last grid row addresses the hidden broker bookmark.
+    NvComputer* computerAt(int computerIndex) const;
+    int computerCount() const;
+    void reloadComputers();
+
     void startNdiRequest(int computerIndex, const QString& stateArgument, bool quiet);
 
 private slots:
@@ -118,5 +132,6 @@ private slots:
 
 private:
     QVector<NvComputer*> m_Computers;
+    NvComputer* m_BrokerComputer = nullptr; // transient remote access bookmark, not shown
     ComputerManager* m_ComputerManager;
 };

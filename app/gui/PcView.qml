@@ -86,6 +86,59 @@ CenteredGridView {
         stackView.push(segue)
     }
 
+    // Remote access: connect to the workstation the broker just granted a
+    // lease for, exactly as if its tile had been clicked. The transient
+    // bookmark is not in the grid, so it is addressed by the model's
+    // brokerTargetIndex(); it may need a moment to answer its first poll.
+    property int brokerWaitTicks: 0
+    property string brokerWaitName: ""
+
+    function connectBrokerHost(name)
+    {
+        brokerWaitName = name
+        brokerWaitTicks = 0
+        signingInDialog.message = qsTr("Connecting to %1...").arg(name)
+        signingInDialog.open()
+        brokerConnectTimer.restart()
+    }
+
+    function brokerConnectFailed(message)
+    {
+        brokerConnectTimer.stop()
+        signingInDialog.close()
+        errorDialog.text = message
+        errorDialog.open()
+    }
+
+    Timer {
+        id: brokerConnectTimer
+        interval: 250
+        repeat: true
+        onTriggered: {
+            var pcIndex = computerModel.brokerTargetIndex()
+            if (pcIndex < 0) {
+                brokerConnectFailed(qsTr("The workstation is no longer available."))
+                return
+            }
+            var state = computerModel.connectState(pcIndex)
+            if (state >= 2) {
+                brokerConnectTimer.stop()
+                signingInDialog.close()
+                if (state === 3) {
+                    launchPlankDesktop(pcIndex)
+                }
+                else {
+                    loginDialog.pcIndex = pcIndex
+                    loginDialog.pcKey = computerModel.computerKey(pcIndex)
+                    loginDialog.open()
+                }
+            }
+            else if (++brokerWaitTicks >= 60) {
+                brokerConnectFailed(qsTr("%1 did not answer. Check that the workstation is on and try again.").arg(brokerWaitName))
+            }
+        }
+    }
+
     function addComplete(success)
     {
         if (!success) {

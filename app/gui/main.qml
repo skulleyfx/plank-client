@@ -340,17 +340,18 @@ ApplicationWindow {
 
         function onLeaseGranted(hostId, endpoint, port, hostName, hostCertSha256) {
             // Transient bookmark pinned to the host certificate the broker
-            // vouched for; the normal PLANK sign-in follows from the PC list.
+            // vouched for (not shown in the PC grid), then straight on to the
+            // normal workstation sign-in, as if its tile had been clicked.
             var problem = ComputerManager.addBrokerHost(hostId, endpoint, port, hostName, hostCertSha256)
             if (qmltypeof(stackView.currentItem, "BrokerView")) {
                 goBack()
             }
             if (problem !== "") {
                 brokerInfoDialog.text = problem
-            } else {
-                brokerInfoDialog.text = qsTr("%1 is reachable. Select it in the PC list to sign in to the workstation.").arg(hostName)
+                brokerInfoDialog.open()
+            } else if (qmltypeof(stackView.currentItem, "PcView")) {
+                stackView.currentItem.connectBrokerHost(hostName)
             }
-            brokerInfoDialog.open()
         }
 
         function onLeaseEnded() {
