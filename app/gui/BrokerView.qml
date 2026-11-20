@@ -73,6 +73,8 @@ Item {
         function onSignInFailed(message) {
             passwordField.clear()
             showStatus(message, true)
+            // Stay on this screen with the user name kept, ready for a retry.
+            passwordField.forceActiveFocus()
         }
 
         function onErrorOccurred(message) {
@@ -154,6 +156,7 @@ Item {
                         id: usernameField
                         Layout.fillWidth: true
                         inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        Component.onCompleted: text = BrokerController.lastUsername()
                         onTextEdited: {
                             var lower = text.toLowerCase()
                             if (lower !== text) {

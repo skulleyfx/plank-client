@@ -28,9 +28,23 @@ ApplicationWindow {
     Material.primary: theme.chrome
     Material.accent: theme.accent
 
+    // Last top-level page used ("pc" or "broker"); read once at startup,
+    // before the initial page can overwrite it.
+    property string startPage: BrokerController.lastPage()
+    property bool pageTrackingReady: false
+
     Component.onCompleted: {
         // The PLANK launcher is always a normal desktop window.
         window.show()
+
+        // Reopen the page used last: Remote access only on a normal start
+        // (never for command-line streams) and only when a broker is set up.
+        // The PC list stays underneath, as the lease flow expects.
+        if (initialView === "qrc:/gui/PcView.qml" && startPage === "broker" &&
+                BrokerController.configured) {
+            navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+        }
+        pageTrackingReady = true
 
         // Display any modal dialogs for configuration warnings
         if (SystemProperties.isWow64) {
@@ -71,6 +85,17 @@ ApplicationWindow {
     StackView {
         id: stackView
         initialItem: initialView
+        onCurrentItemChanged: {
+            if (!window.pageTrackingReady) {
+                return
+            }
+            if (qmltypeof(currentItem, "PcView")) {
+                BrokerController.setLastPage("pc")
+            }
+            else if (qmltypeof(currentItem, "BrokerView")) {
+                BrokerController.setLastPage("broker")
+            }
+        }
         anchors.fill: parent
         focus: true
 

@@ -72,6 +72,12 @@ public:
     // empty string on success. Refused while the policy file manages them.
     Q_INVOKABLE QString saveSettings(QString address, QString pins);
 
+    // Last broker sign-in user name and last top-level page ("pc" or
+    // "broker"), kept in QSettings. The password is never stored.
+    Q_INVOKABLE QString lastUsername() const;
+    Q_INVOKABLE QString lastPage() const;
+    Q_INVOKABLE void setLastPage(QString page);
+
     // Lower-cases the user name and signs in with the password only.
     Q_INVOKABLE void signIn(QString username, QString password);
     Q_INVOKABLE void signOut();

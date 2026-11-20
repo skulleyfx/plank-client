@@ -10,6 +10,8 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QSettings>
+#include <QUrl>
 
 #include <utility>
 #include <limits>
@@ -878,33 +880,50 @@ void ComputerManager::authenticateHost(NvComputer* computer, QString username,
     QThreadPool::globalInstance()->start(authentication);
 }
 
-QString ComputerManager::lastPlankUsername(NvComputer* computer)
+// Remembered workstation user names live in QSettings (never passwords).
+// Saved bookmarks are keyed by uuid. A transient broker bookmark is recreated
+// per lease and its leased relay port is reused by other workstations, so it
+// is keyed by the broker host id instead, never by its uuid.
+static QString plankUsernameKey(NvComputer* computer, bool* leased = nullptr, bool* retired = nullptr)
 {
-    QString uuid;
-    {
-        QReadLocker lock(&computer->lock);
-        if (computer->brokerLease) {
-            // Leased relay ports are reused by other workstations: remember nothing.
+    QReadLocker lock(&computer->lock);
+    if (leased != nullptr) *leased = computer->brokerLease;
+    if (retired != nullptr) *retired = computer->brokerRetired;
+    if (computer->brokerLease) {
+        if (computer->brokerHostId.isEmpty()) {
             return QString();
         }
-        uuid = computer->uuid;
+        return QStringLiteral("plank-last-username/broker/") +
+                QString::fromLatin1(QUrl::toPercentEncoding(computer->brokerHostId));
     }
+    return QStringLiteral("plank-last-username/") + computer->uuid;
+}
+
+QString ComputerManager::lastPlankUsername(NvComputer* computer)
+{
+    bool leased = false;
+    const QString key = plankUsernameKey(computer, &leased);
     QSettings settings;
-    return settings.value(QStringLiteral("plank-last-username/") + uuid).toString();
+    QString username;
+    if (!key.isEmpty()) {
+        username = settings.value(key).toString();
+    }
+    if (username.isEmpty() && leased) {
+        // Nothing stored for this workstation yet: offer the broker sign-in name.
+        username = settings.value(QStringLiteral("broker/last-username")).toString();
+    }
+    return username;
 }
 
 void ComputerManager::rememberPlankUsername(NvComputer* computer, const QString& username)
 {
-    QString uuid;
-    {
-        QReadLocker lock(&computer->lock);
-        if (computer->brokerLease) {
-            return;
-        }
-        uuid = computer->uuid;
+    bool retired = false;
+    const QString key = plankUsernameKey(computer, nullptr, &retired);
+    if (key.isEmpty() || retired) {
+        return;
     }
     QSettings settings;
-    settings.setValue(QStringLiteral("plank-last-username/") + uuid, username);
+    settings.setValue(key, username);
 }
 
 bool ComputerManager::rememberPlankReconnectCredentials(

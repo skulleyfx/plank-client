@@ -18,6 +18,8 @@
 
 #define SER_BROKER_ADDRESS "broker/address"
 #define SER_BROKER_PINS "broker/pins"
+#define SER_BROKER_LAST_USERNAME "broker/last-username"
+#define SER_UI_LAST_PAGE "ui/last-page"
 
 // Optional built-in default broker, injected at packaging time (never committed):
 // a header defining PLANK_STUDIO_BROKER_ADDRESS ("host:port") and
@@ -265,6 +267,27 @@ void BrokerController::handleBearerFailure(const PlankBrokerError::Kind kind, in
     }
 }
 
+QString BrokerController::lastUsername() const
+{
+    QSettings settings;
+    return settings.value(SER_BROKER_LAST_USERNAME).toString();
+}
+
+QString BrokerController::lastPage() const
+{
+    QSettings settings;
+    return settings.value(SER_UI_LAST_PAGE).toString();
+}
+
+void BrokerController::setLastPage(QString page)
+{
+    if (page != QLatin1String("pc") && page != QLatin1String("broker")) {
+        return;
+    }
+    QSettings settings;
+    settings.setValue(SER_UI_LAST_PAGE, page);
+}
+
 void BrokerController::signIn(QString username, QString password)
 {
     if (m_Busy || signedIn()) {
@@ -311,6 +334,11 @@ void BrokerController::signIn(QString username, QString password)
             }
             self->m_Token = reply.sessionToken;
             self->m_Username = reply.username.isEmpty() ? username : reply.username;
+            {
+                // Remember the user name only (never the password).
+                QSettings settings;
+                settings.setValue(SER_BROKER_LAST_USERNAME, self->m_Username);
+            }
             emit self->signedInChanged();
             self->refreshHosts();
         }, Qt::QueuedConnection);

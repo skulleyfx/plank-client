@@ -58,6 +58,18 @@ CenteredGridView {
         signingInDialog.close()
         loginDialog.close()
         if (error !== undefined) {
+            // Wrong credentials (host answered 401): ask again for the same
+            // workstation (same lease), username kept, until the user cancels.
+            // A retired remote connection, or one that is gone, is not retried.
+            if (pcIndex >= 0 && error.indexOf("(Error 401)") >= 0 &&
+                    error.indexOf("The remote connection has ended") < 0) {
+                var detail = error.replace(/ \(Error 401\)$/, "")
+                loginDialog.errorText = detail.indexOf("Operating-system authentication failed") === 0 ?
+                            qsTr("Wrong username or password. Try again.") : detail
+                loginDialog.retryUsername = loginDialog.typedUsername
+                loginDialog.open()
+                return
+            }
             errorDialog.text = error
             errorDialog.open()
         } else if (pcIndex < 0) {
@@ -445,13 +457,20 @@ CenteredGridView {
         id: loginDialog
         property int pcIndex: -1
         property string pcKey: ""
+        // Set by authenticationComplete() when asking again after a failure.
+        property string errorText: ""
+        property string retryUsername: ""
+        property string typedUsername: ""
 
         title: qsTr("Sign in to workstation")
         modal: true
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.Ok | Dialog.Cancel
 
-        onAboutToShow: usernameField.text = computerModel.lastUsername(pcIndex)
+        onAboutToShow: {
+            usernameField.text = retryUsername !== "" ? retryUsername : computerModel.lastUsername(pcIndex)
+            passwordField.clear()
+        }
         onOpened: {
             if (usernameField.text) {
                 passwordField.forceActiveFocus()
@@ -463,8 +482,15 @@ CenteredGridView {
             usernameField.clear()
             passwordField.clear()
         }
+        onRejected: {
+            errorText = ""
+            retryUsername = ""
+        }
         onAccepted: {
+            errorText = ""
+            retryUsername = ""
             if (usernameField.text && passwordField.text) {
+                typedUsername = usernameField.text
                 var target = computerModel.indexOfComputerKey(pcKey)
                 if (target < 0) {
                     errorDialog.text = qsTr("The workstation is no longer available.")
@@ -483,6 +509,13 @@ CenteredGridView {
 
             Label {
                 text: qsTr("Use your workstation operating-system account.")
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label {
+                visible: loginDialog.errorText !== ""
+                text: loginDialog.errorText
+                color: theme.danger
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
