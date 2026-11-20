@@ -357,6 +357,11 @@ void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
         entry.insert(QStringLiteral("state"), state);
         entry.insert(QStringLiteral("imageSha"), host.imageSha256);
         if (!host.imageSha256.isEmpty()) {
+            // A ready picture whose file was pruned or removed is not ready.
+            if (m_ImageReady.contains(host.imageSha256) &&
+                    !QFile::exists(thumbDirectory() + QLatin1Char('/') + host.imageSha256 + QStringLiteral(".png"))) {
+                m_ImageReady.remove(host.imageSha256);
+            }
             if (!m_ImageReady.contains(host.imageSha256) && !readCachedImage(host.imageSha256).isEmpty()) {
                 m_ImageReady.insert(host.imageSha256);
             }
@@ -427,7 +432,17 @@ void BrokerController::fetchNextImage()
                 return;
             }
             if (!stored) {
-                self->m_ImageFailed.insert(next.second);
+                // Only a definitive answer (refused, malformed, failed
+                // verification) is remembered; transport trouble, rate
+                // limits and busy brokers are retried on the next refresh.
+                const bool transient = failureKind == PlankBrokerError::Network ||
+                        failureKind == PlankBrokerError::Tls ||
+                        failureKind == PlankBrokerError::RateLimited ||
+                        failureKind == PlankBrokerError::ServerBusy ||
+                        failureKind == PlankBrokerError::Unavailable;
+                if (!transient) {
+                    self->m_ImageFailed.insert(next.second);
+                }
             }
             else {
                 self->m_ImageReady.insert(next.second);
@@ -460,6 +475,7 @@ void BrokerController::pruneImageCache()
     // QDir::Time sorts newest first.
     for (int i = files.size() - 1; i >= 0 && files.size() > MaximumCachedImages; --i) {
         if (!wanted.contains(files.at(i).completeBaseName())) {
+            m_ImageReady.remove(files.at(i).completeBaseName());
             QFile::remove(files.at(i).absoluteFilePath());
             files.removeAt(i);
         }

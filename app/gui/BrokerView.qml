@@ -340,7 +340,10 @@ Item {
                         Image {
                             Layout.preferredWidth: 48
                             Layout.preferredHeight: 48
-                            source: modelData.image ? modelData.image : "qrc:/res/host-default.png"
+                            // falls back to the default picture when the cached file fails to load
+                            property bool loadFailed: false
+                            source: (modelData.image && !loadFailed) ? modelData.image : "qrc:/res/host-default.png"
+                            onStatusChanged: if (status === Image.Error && source != "qrc:/res/host-default.png") loadFailed = true
                             sourceSize: Qt.size(96, 96)
                             fillMode: Image.PreserveAspectFit
                             asynchronous: true
