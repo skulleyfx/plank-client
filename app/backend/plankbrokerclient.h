@@ -41,6 +41,7 @@ public:
         ServerBusy,      // HTTP 5xx (broker or relay unavailable, no free port)
         BadRequest,      // HTTP 400 (client and broker disagree)
         DeviceKeyUnavailable, // local device key could not sign right now; retry
+        ClockWrong,      // this computer's clock is outside the broker's device-proof skew
     };
 
     PlankBrokerError(Kind kind, int retryAfter = 0) : m_Kind(kind), m_RetryAfter(retryAfter) {}
@@ -118,9 +119,17 @@ public:
     struct Response {
         int status = 0;
         QByteArray body;
+        // From the broker's HTTP Date header (0 when absent), with the local
+        // clock at the same moment and the offset the request was signed with.
+        qint64 serverUnix = 0;
+        qint64 localUnix = 0;
+        qint64 offsetUsed = 0;
     };
 
 private:
+    // One attempt; request() adds the clock-skew correction for bound sessions.
+    Response requestOnce(const QByteArray& method, const QString& path,
+                         const QJsonObject* body, const QString& sessionToken) const;
     Response request(const QByteArray& method, const QString& path,
                      const QJsonObject* body, const QString& sessionToken) const;
     static void throwForBearerStatus(int status, const QByteArray& body);

@@ -110,6 +110,18 @@ inline void clearIn(const QString& directory, const QString& address)
     if (!path.isEmpty()) QFile::remove(path);
 }
 
+// Deletes every stored record except the one for keepAddress (empty: all),
+// so no old session for another broker or a changed address lingers.
+inline void clearOthersIn(const QString& directory, const QString& keepAddress)
+{
+    if (directory.isEmpty()) return;
+    const QString keep = keepAddress.trimmed().isEmpty() ? QString() : QFileInfo(pathFor(directory, keepAddress)).fileName();
+    const QDir dir(directory);
+    for (const QString& name : dir.entryList({QStringLiteral("*.dat")}, QDir::Files)) {
+        if (name != keep) QFile::remove(dir.filePath(name));
+    }
+}
+
 inline bool saveTo(const QString& directory, Protector& protector, const QString& address,
                    const QStringList& pins, const Saved& saved)
 {
@@ -161,5 +173,6 @@ bool isAvailable();
 bool save(const QString& address, const QStringList& pins, const Saved& saved);
 bool load(const QString& address, const QStringList& pins, Saved& saved);
 void clear(const QString& address);
+void clearAllExcept(const QString& keepAddress);
 
 }

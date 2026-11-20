@@ -90,6 +90,7 @@ private slots:
     void sessionStoreRoundTrip();
     void sessionStoreRejectsOtherBrokerOrPins();
     void sessionStoreFileHoldsNoPlaintext();
+    void sessionStoreClearOthers();
     void hostImageSha();
     void hostImageVerification();
     void spkiHashMatchesOpenssl();
@@ -674,6 +675,25 @@ void TestPlankBroker::sessionStoreFileHoldsNoPlaintext()
     QVERIFY(!BrokerSessionStore::saveTo(dir.path(), refuse, QStringLiteral("b.test:29000"),
                                         {QString(64, QLatin1Char('a'))}, saved));
     QVERIFY(!QFileInfo::exists(BrokerSessionStore::pathFor(dir.path(), QStringLiteral("b.test:29000"))));
+    QVERIFY(QDir(dir.path()).entryList(QDir::Files).isEmpty());
+}
+
+void TestPlankBroker::sessionStoreClearOthers()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeProtector protector;
+    const QStringList pins {QString(64, QLatin1Char('a'))};
+    BrokerSessionStore::Saved saved;
+    saved.username = QStringLiteral("alex");
+    saved.token = QStringLiteral("tok");
+    saved.deviceBound = true;
+    QVERIFY(BrokerSessionStore::saveTo(dir.path(), protector, QStringLiteral("a.test:29000"), pins, saved));
+    QVERIFY(BrokerSessionStore::saveTo(dir.path(), protector, QStringLiteral("b.test:29000"), pins, saved));
+    BrokerSessionStore::clearOthersIn(dir.path(), QStringLiteral("a.test:29000"));
+    QVERIFY(QFileInfo::exists(BrokerSessionStore::pathFor(dir.path(), QStringLiteral("a.test:29000"))));
+    QVERIFY(!QFileInfo::exists(BrokerSessionStore::pathFor(dir.path(), QStringLiteral("b.test:29000"))));
+    BrokerSessionStore::clearOthersIn(dir.path(), QString());
     QVERIFY(QDir(dir.path()).entryList(QDir::Files).isEmpty());
 }
 

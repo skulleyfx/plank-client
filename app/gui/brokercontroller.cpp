@@ -115,7 +115,16 @@ BrokerController::BrokerController(QObject* parent)
     // sessions are meant to outlive the app). Short timeout so quitting is
     // never held up by the network.
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this]() {
-        if (m_Token.isEmpty() || m_SessionStored) {
+        if (m_Token.isEmpty()) {
+            return;
+        }
+        if (m_SessionStored) {
+            // The stored session carries on at the next start, but a relay
+            // lease does not: stop renewing it and drop its bookmark.
+            if (!m_LeaseHostId.isEmpty()) {
+                stopKeepalive();
+                emit leaseEnded();
+            }
             return;
         }
         PlankBrokerClient::Config config = clientConfig();
@@ -227,6 +236,7 @@ QString BrokerController::saveSettings(QString address, QString pins)
 
     loadSettings();
     emit settingsChanged();
+    resumeSession();
     return QString();
 }
 
@@ -248,7 +258,7 @@ void BrokerController::clearSession()
     m_Username.clear();
     m_DeviceBound = false;
     m_SessionStored = false;
-    BrokerSessionStore::clear(brokerAddress());
+    BrokerSessionStore::clearAllExcept(QString());
     m_Hosts.clear();
     m_ImageQueue.clear();
     m_ImageFailed.clear();
@@ -362,9 +372,8 @@ void BrokerController::signIn(QString username, QString password)
                     qWarning() << "Remote access: could not store the session; it stays in memory";
                 }
             }
-            else {
-                BrokerSessionStore::clear(self->brokerAddress());
-            }
+            // Only the record just written (if any) may remain.
+            BrokerSessionStore::clearAllExcept(self->m_SessionStored ? self->brokerAddress() : QString());
             {
                 // Remember the user name only (never the password).
                 QSettings settings;
@@ -415,6 +424,11 @@ void BrokerController::resumeSession()
             self->setBusy(false);
             if (failureKind == PlankBrokerError::SessionExpired || failureKind == PlankBrokerError::Denied) {
                 BrokerSessionStore::clear(address);
+                return;
+            }
+            if (failureKind == PlankBrokerError::ClockWrong) {
+                // Not the session's fault: keep it, ask for the clock to be fixed.
+                emit self->signInFailed(PlankBrokerError(PlankBrokerError::ClockWrong).userMessage());
                 return;
             }
             self->m_Token = saved.token;

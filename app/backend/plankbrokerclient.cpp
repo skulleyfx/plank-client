@@ -3,6 +3,11 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
+#include <QHash>
+#include <QLocale>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QTimeZone>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -57,6 +62,9 @@ QString PlankBrokerError::userMessage() const
         return QCoreApplication::translate("PlankBroker",
             "The remote access server asked for an extra sign-in step (a code or passkey). "
             "This client signs in with the password only; ask your administrator to check the broker setup.");
+    case ClockWrong:
+        return QCoreApplication::translate("PlankBroker",
+            "This computer's clock is wrong; fix the time and sign in again.");
     case DeviceKeyUnavailable:
         return QCoreApplication::translate("PlankBroker",
             "This computer's sign-in key is unavailable. Unlock this computer and try again.");
@@ -92,11 +100,65 @@ void PlankBrokerClient::checkConfigured() const
     }
 }
 
+namespace {
+// Beyond this the clock is reported to the user as wrong (the broker's
+// device_proof_skew_secs is configurable up to 300; the default is smaller).
+constexpr qint64 DeviceProofSkewSeconds = 30;
+
+// Seconds to add to this computer's clock to get the broker's, learnt from
+// the HTTP Date header of broker replies, per broker address.
+QMutex clockMutex;
+QHash<QString, qint64>& clockOffsets()
+{
+    static QHash<QString, qint64> offsets;
+    return offsets;
+}
+qint64 clockOffset(const QString& authority)
+{
+    QMutexLocker lock(&clockMutex);
+    return clockOffsets().value(authority, 0);
+}
+void setClockOffset(const QString& authority, qint64 offset)
+{
+    QMutexLocker lock(&clockMutex);
+    clockOffsets().insert(authority, offset);
+}
+// RFC 9110 IMF-fixdate, e.g. "Sun, 06 Nov 1994 08:49:37 GMT"; 0 when unparsable.
+qint64 parseHttpDate(const QByteArray& value)
+{
+    const QDateTime parsed = QLocale::c().toDateTime(QString::fromLatin1(value).trimmed(),
+                                                     QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"));
+    if (!parsed.isValid()) return 0;
+    return QDateTime(parsed.date(), parsed.time(), QTimeZone::UTC).toSecsSinceEpoch();
+}
+}
+
 PlankBrokerClient::Response PlankBrokerClient::request(const QByteArray& method, const QString& path,
                                                        const QJsonObject* body,
                                                        const QString& sessionToken) const
 {
+    Response response = requestOnce(method, path, body, sessionToken);
+    // A bound session answers 401 when the proof time is outside its skew. If
+    // the broker's Date shows our clock is off, retry once with the corrected
+    // time before this is treated as an ended session.
+    if (response.status == 401 && !sessionToken.isEmpty() && m_Config.deviceSigner && response.serverUnix > 0) {
+        const qint64 offset = response.serverUnix - response.localUnix;
+        if (qAbs(offset - response.offsetUsed) > 1) {
+            response = requestOnce(method, path, body, sessionToken);
+            if (response.status == 401 && qAbs(offset) > DeviceProofSkewSeconds)
+                throw PlankBrokerError(PlankBrokerError::ClockWrong);
+        }
+    }
+    return response;
+}
+
+PlankBrokerClient::Response PlankBrokerClient::requestOnce(const QByteArray& method, const QString& path,
+                                                           const QJsonObject* body,
+                                                       const QString& sessionToken) const
+{
     checkConfigured();
+    const QString authority = QStringLiteral("%1:%2").arg(m_Config.host.trimmed().toLower()).arg(m_Config.port);
+    const qint64 offsetUsed = clockOffset(authority);
     if (!sessionToken.isEmpty() &&
             !PlankBroker::isPrintableAscii(sessionToken, PlankBroker::MaximumTokenLength)) {
         throw PlankBrokerError(PlankBrokerError::SessionExpired);
@@ -134,7 +196,7 @@ PlankBrokerClient::Response PlankBrokerClient::request(const QByteArray& method,
             // bound to. No key on this device: send as before (a bound
             // session will answer 401). Signing impossible right now: do not
             // send an unsigned request that would end a bound session.
-            const qint64 now = QDateTime::currentSecsSinceEpoch();
+            const qint64 now = QDateTime::currentSecsSinceEpoch() + offsetUsed;
             const QByteArray message = PlankBroker::deviceProofMessage(
                         method, url.path(QUrl::FullyEncoded).toUtf8(), now, sessionToken, payload);
             const DeviceSignature signature = m_Config.deviceSigner(message);
@@ -222,6 +284,10 @@ PlankBrokerClient::Response PlankBrokerClient::request(const QByteArray& method,
         throw PlankBrokerError(PlankBrokerError::Network);
     }
     result.body = response;
+    result.localUnix = QDateTime::currentSecsSinceEpoch();
+    result.offsetUsed = offsetUsed;
+    result.serverUnix = parseHttpDate(reply->rawHeader("Date"));
+    if (result.serverUnix > 0) setClockOffset(authority, result.serverUnix - result.localUnix);
     return result;
 }
 

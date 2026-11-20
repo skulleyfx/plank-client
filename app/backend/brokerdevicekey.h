@@ -8,10 +8,12 @@
 // (section 14.2). Ported from the Fernweh client (Finn Jaeger, GPLv3):
 // app/backend/brokerdevicekey.{h,cpp}.
 //
-// Windows: an ECDSA P-256 key in the CNG Microsoft Software Key Storage
-// Provider, persisted under the signed-in user (not machine scope), export
-// policy 0 (private part cannot be exported), signing-only usage, named
-// per broker authority. Only the public SPKI and request signatures leave
+// Windows: an ECDSA P-256 key in CNG, in the TPM (Microsoft Platform Crypto
+// Provider) when available, else the Microsoft Software Key Storage Provider,
+// persisted under the signed-in user (not machine scope), export policy 0
+// (private part cannot be exported), signing usage, named per broker
+// authority and generation (a key with bad properties is replaced under a
+// new generation name). Only the public SPKI and request signatures leave
 // this class. Other platforms have no key: sign-in is unbound.
 namespace BrokerDeviceKey {
 
@@ -23,7 +25,7 @@ public:
     QString publicKey() const;
     // Never creates a key: a missing key is NoKey.
     PlankBrokerClient::DeviceSignature sign(const QByteArray& message) const;
-    static QString keyName(const QString& authority);
+    static QString keyName(const QString& authority, int generation = 1);
 
 private:
     QString m_Authority;
