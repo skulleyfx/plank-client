@@ -13,6 +13,18 @@
 #define SER_BROKER_ADDRESS "broker/address"
 #define SER_BROKER_PINS "broker/pins"
 
+// Optional built-in default broker, injected at packaging time (never committed):
+// a header defining PLANK_STUDIO_BROKER_ADDRESS ("host:port") and
+// PLANK_STUDIO_BROKER_PINS (comma/newline separated SPKI SHA-256 pins).
+// Precedence: the admin policy file, then this built-in default, then the
+// user's own settings. Both the policy file and the built-in default lock the
+// settings in the UI ("managed by your administrator").
+#if defined(__has_include)
+#  if __has_include("studio_broker_defaults.h")
+#    include "studio_broker_defaults.h"
+#  endif
+#endif
+
 namespace {
 // Monotonic milliseconds: lease timing must not follow wall clock changes.
 qint64 nowMs()
@@ -74,6 +86,14 @@ void BrokerController::loadSettings()
     QString address = policy.brokerAddress();
     QStringList policyPins = policy.brokerPins();
     m_Managed = !address.isEmpty() || !policyPins.isEmpty();
+
+#if defined(PLANK_STUDIO_BROKER_ADDRESS) && defined(PLANK_STUDIO_BROKER_PINS)
+    if (!m_Managed) {
+        address = QStringLiteral(PLANK_STUDIO_BROKER_ADDRESS);
+        policyPins = PlankBroker::parsePinList(QStringLiteral(PLANK_STUDIO_BROKER_PINS));
+        m_Managed = true;
+    }
+#endif
 
     if (m_Managed) {
         pins = PlankBroker::normalizePins(policyPins);
