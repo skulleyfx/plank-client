@@ -97,15 +97,15 @@ CenteredGridView {
     {
         brokerWaitName = name
         brokerWaitTicks = 0
-        signingInDialog.message = qsTr("Connecting to %1...").arg(name)
-        signingInDialog.open()
+        brokerConnectDialog.message = qsTr("Connecting to %1...").arg(name)
+        brokerConnectDialog.open()
         brokerConnectTimer.restart()
     }
 
     function brokerConnectFailed(message)
     {
         brokerConnectTimer.stop()
-        signingInDialog.close()
+        brokerConnectDialog.close()
         errorDialog.text = message
         errorDialog.open()
     }
@@ -117,13 +117,15 @@ CenteredGridView {
         onTriggered: {
             var pcIndex = computerModel.brokerTargetIndex()
             if (pcIndex < 0) {
-                brokerConnectFailed(qsTr("The workstation is no longer available."))
+                // Signed out or the lease ended while waiting: nothing to report.
+                brokerConnectTimer.stop()
+                brokerConnectDialog.close()
                 return
             }
             var state = computerModel.connectState(pcIndex)
             if (state >= 2) {
                 brokerConnectTimer.stop()
-                signingInDialog.close()
+                brokerConnectDialog.close()
                 if (state === 3) {
                     launchPlankDesktop(pcIndex)
                 }
@@ -506,6 +508,33 @@ CenteredGridView {
                 Layout.fillWidth: true
                 Keys.onReturnPressed: loginDialog.accept()
                 Keys.onEnterPressed: loginDialog.accept()
+            }
+        }
+    }
+
+    NavigableDialog {
+        id: brokerConnectDialog
+        property string message: ""
+        title: qsTr("Connecting")
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        standardButtons: Dialog.Cancel
+
+        onRejected: brokerConnectTimer.stop()
+
+        ColumnLayout {
+            spacing: 12
+
+            BusyIndicator {
+                running: brokerConnectDialog.visible
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Label {
+                text: brokerConnectDialog.message
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                Layout.fillWidth: true
+                Layout.preferredWidth: 360
             }
         }
     }

@@ -121,7 +121,8 @@ private:
     // The row after the last grid row addresses the hidden broker bookmark.
     NvComputer* computerAt(int computerIndex) const;
     int computerCount() const;
-    void reloadComputers();
+    // Returns true when the model was reset.
+    bool reloadComputers(bool forceReset = false);
 
     void startNdiRequest(int computerIndex, const QString& stateArgument, bool quiet);
 

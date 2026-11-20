@@ -69,9 +69,7 @@ void ComputerModel::initialize(ComputerManager* computerManager)
             this, &ComputerModel::handleComputerStateChanged);
     connect(m_ComputerManager, &ComputerManager::computerListChanged,
             this, [this]() {
-        beginResetModel();
-        reloadComputers();
-        endResetModel();
+        reloadComputers(true);
     });
     connect(m_ComputerManager, &ComputerManager::authenticationCompleted,
             this, &ComputerModel::handleAuthenticationCompleted);
@@ -193,40 +191,50 @@ Session* ComputerModel::createSessionForPlankDesktop(int computerIndex)
 
 int ComputerModel::plankScalingChoice(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return 0;
+    }
     QReadLocker lock(&computer->lock);
     return computer->plankScalingMode == NvOutputTopology::NativeScalingMode ? 0 : 1;
 }
 
 int ComputerModel::plankVideoProfile(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return 0;
+    }
     QReadLocker lock(&computer->lock);
     return computer->plankVideoProfile;
 }
 
 int ComputerModel::plankCaptureSource(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return 0;
+    }
     QReadLocker lock(&computer->lock);
     return computer->plankCaptureSource;
 }
 
 QStringList ComputerModel::plankEncodingModes(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return QStringList();
+    }
     QReadLocker lock(&computer->lock);
     return computer->plankEncodingModes;
 }
 
 QStringList ComputerModel::plankCaptureSources(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return QStringList();
+    }
     QReadLocker lock(&computer->lock);
     return computer->plankCaptureSources;
 }
@@ -234,8 +242,10 @@ QStringList ComputerModel::plankCaptureSources(int computerIndex) const
 QVariantList ComputerModel::plankProfileBitratesKbps(
         int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return QVariantList();
+    }
     QReadLocker lock(&computer->lock);
     return StreamingPreferences::plankProfileBitratesToVariantList(
                 computer->plankProfileBitratesKbps);
@@ -243,8 +253,10 @@ QVariantList ComputerModel::plankProfileBitratesKbps(
 
 int ComputerModel::plankHostLayoutChoice(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return 0;
+    }
     QReadLocker lock(&computer->lock);
     if (computer->plankHostLayout == NvOutputTopology::PhysicalHostLayout) {
         return 1;
@@ -263,8 +275,10 @@ int ComputerModel::plankHostLayoutChoice(int computerIndex) const
 
 int ComputerModel::plankHostDisplayPolicy(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return -1;
+    }
     QReadLocker lock(&computer->lock);
     if (computer->state != NvComputer::CS_ONLINE ||
             computer->authorizationState != NvComputer::AS_AUTHORIZED ||
@@ -277,8 +291,10 @@ int ComputerModel::plankHostDisplayPolicy(int computerIndex) const
 
 int ComputerModel::plankVirtualMode1Choice(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return -1;
+    }
     QReadLocker lock(&computer->lock);
     return NvOutputTopology::qualifiedVirtualModes().indexOf(
                 computer->plankVirtualMode1);
@@ -286,8 +302,10 @@ int ComputerModel::plankVirtualMode1Choice(int computerIndex) const
 
 int ComputerModel::plankVirtualMode2Choice(int computerIndex) const
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < computerCount());
     NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return -1;
+    }
     QReadLocker lock(&computer->lock);
     return NvOutputTopology::qualifiedVirtualModes().indexOf(
                 computer->plankVirtualMode2);
@@ -357,9 +375,12 @@ void ComputerModel::deleteComputer(int computerIndex)
 
 void ComputerModel::renameComputer(int computerIndex, QString name)
 {
-    Q_ASSERT(computerIndex < computerCount());
+    NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return;
+    }
 
-    m_ComputerManager->renameHost(computerAt(computerIndex), name);
+    m_ComputerManager->renameHost(computer, name);
 }
 
 bool ComputerModel::relayWakeEnabled() const
@@ -455,12 +476,12 @@ int ComputerModel::computerCount() const
     return m_Computers.count() + (m_BrokerComputer != nullptr ? 1 : 0);
 }
 
-void ComputerModel::reloadComputers()
+bool ComputerModel::reloadComputers(bool forceReset)
 {
     // The transient remote access bookmark is not a tile in the PC grid: it
     // is kept apart and reachable only through the brokerTarget* calls.
-    m_Computers.clear();
-    m_BrokerComputer = nullptr;
+    QVector<NvComputer*> computers;
+    NvComputer* brokerComputer = nullptr;
     const QVector<NvComputer*> all = m_ComputerManager->getComputers();
     for (NvComputer* computer : all) {
         bool brokerLease;
@@ -469,12 +490,24 @@ void ComputerModel::reloadComputers()
             brokerLease = computer->brokerLease;
         }
         if (brokerLease) {
-            m_BrokerComputer = computer;
+            brokerComputer = computer;
         }
         else {
-            m_Computers.append(computer);
+            computers.append(computer);
         }
     }
+
+    // Reset the model if the structural layout of the grid has changed
+    const bool reset = forceReset || m_Computers != computers;
+    if (reset) {
+        beginResetModel();
+    }
+    m_Computers = computers;
+    m_BrokerComputer = brokerComputer;
+    if (reset) {
+        endResetModel();
+    }
+    return reset;
 }
 
 int ComputerModel::brokerTargetIndex()
@@ -521,15 +554,7 @@ void ComputerModel::handleAuthenticationCompleted(NvComputer*, QString error)
 
 void ComputerModel::handleComputerStateChanged(NvComputer* computer)
 {
-    const QVector<NvComputer*> oldComputerList = m_Computers;
-    reloadComputers();
-
-    // Reset the model if the structural layout of the list has changed
-    if (m_Computers != oldComputerList) {
-        beginResetModel();
-        endResetModel();
-    }
-    else {
+    if (!reloadComputers()) {
         // Let the view know that this specific computer changed
         int index = m_Computers.indexOf(computer);
         if (index >= 0) {

@@ -1267,7 +1267,7 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
             // example the office LAN route). It is left untouched and is
             // the entry to connect to.
             sameAddressEntry = true;
-            m_BrokerTargetUuid = existing->uuid;
+            m_BrokerTargetUuid = candidate->uuid;
             delete candidate;
         }
         else {

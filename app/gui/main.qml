@@ -343,14 +343,28 @@ ApplicationWindow {
             // vouched for (not shown in the PC grid), then straight on to the
             // normal workstation sign-in, as if its tile had been clicked.
             var problem = ComputerManager.addBrokerHost(hostId, endpoint, port, hostName, hostCertSha256)
-            if (qmltypeof(stackView.currentItem, "BrokerView")) {
-                goBack()
-            }
             if (problem !== "") {
+                if (qmltypeof(stackView.currentItem, "BrokerView")) {
+                    goBack()
+                }
                 brokerInfoDialog.text = problem
                 brokerInfoDialog.open()
-            } else if (qmltypeof(stackView.currentItem, "PcView")) {
-                stackView.currentItem.connectBrokerHost(hostName)
+                return
+            }
+
+            // BrokerView may sit on top of another page (Settings); go back to
+            // the PC list unless a stream is running, never leave the lease unnoticed.
+            var streaming = stackView.find(function(item) { return qmltypeof(item, "StreamSegue") })
+            var pcView = stackView.find(function(item) { return qmltypeof(item, "PcView") })
+            if (streaming === null && pcView !== null) {
+                stackView.pop(pcView)
+                pcView.connectBrokerHost(hostName)
+            } else {
+                if (qmltypeof(stackView.currentItem, "BrokerView")) {
+                    goBack()
+                }
+                brokerInfoDialog.text = qsTr("%1 is ready. Close the current session, then pick it again in Remote access.").arg(hostName)
+                brokerInfoDialog.open()
             }
         }
 
