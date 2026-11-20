@@ -1,5 +1,7 @@
 #include "brokercontroller.h"
 
+#include "backend/brokerdevicekey.h"
+#include "backend/brokersessionstore.h"
 #include "settings/plankclientpolicy.h"
 
 #include <QCoreApplication>
@@ -105,10 +107,15 @@ BrokerController::BrokerController(QObject* parent)
     m_KeepaliveTimer.setSingleShot(true);
     connect(&m_KeepaliveTimer, &QTimer::timeout, this, &BrokerController::sendKeepalive);
 
+    // A stored device-bound session is resumed silently once the UI exists.
+    QTimer::singleShot(0, this, &BrokerController::resumeSession);
+
     // Best effort: end the broker session (and its leases) when the client
-    // quits. Short timeout so quitting is never held up by the network.
+    // quits, unless the session was stored for the next start (device-bound
+    // sessions are meant to outlive the app). Short timeout so quitting is
+    // never held up by the network.
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [this]() {
-        if (m_Token.isEmpty()) {
+        if (m_Token.isEmpty() || m_SessionStored) {
             return;
         }
         PlankBrokerClient::Config config = clientConfig();
@@ -131,6 +138,9 @@ PlankBrokerClient::Config BrokerController::clientConfig() const
     config.host = m_Host;
     config.port = m_Port;
     config.pins = m_Pins;
+    // Device binding (section 14.2): the key hook for sign-in, the request
+    // signer only for a session that is bound.
+    BrokerDeviceKey::applyDeviceHooks(config, m_DeviceBound);
     return config;
 }
 
@@ -236,6 +246,9 @@ void BrokerController::clearSession()
     m_Token.fill(QChar('\0'));
     m_Token.clear();
     m_Username.clear();
+    m_DeviceBound = false;
+    m_SessionStored = false;
+    BrokerSessionStore::clear(brokerAddress());
     m_Hosts.clear();
     m_ImageQueue.clear();
     m_ImageFailed.clear();
@@ -334,6 +347,24 @@ void BrokerController::signIn(QString username, QString password)
             }
             self->m_Token = reply.sessionToken;
             self->m_Username = reply.username.isEmpty() ? username : reply.username;
+            // The broker confirms binding in its reply; if it did not bind
+            // (no key here, or an older broker) this is today's in-memory
+            // session. A bound one is stored (DPAPI) to survive restarts.
+            self->m_DeviceBound = reply.deviceBound;
+            self->m_SessionStored = false;
+            if (reply.deviceBound) {
+                BrokerSessionStore::Saved saved;
+                saved.username = self->m_Username;
+                saved.token = self->m_Token;
+                saved.deviceBound = true;
+                self->m_SessionStored = BrokerSessionStore::save(self->brokerAddress(), self->m_Pins, saved);
+                if (!self->m_SessionStored) {
+                    qWarning() << "Remote access: could not store the session; it stays in memory";
+                }
+            }
+            else {
+                BrokerSessionStore::clear(self->brokerAddress());
+            }
             {
                 // Remember the user name only (never the password).
                 QSettings settings;
@@ -341,6 +372,62 @@ void BrokerController::signIn(QString username, QString password)
             }
             emit self->signedInChanged();
             self->refreshHosts();
+        }, Qt::QueuedConnection);
+    });
+}
+
+// Resumes the stored device-bound session for the configured broker: /v1/hosts
+// with the stored token and a device proof. A refused session (expired,
+// revoked, key gone) is deleted and the sign-in page simply stays; trouble
+// reaching the broker keeps it so the next start or refresh can retry.
+void BrokerController::resumeSession()
+{
+    if (m_Busy || signedIn() || !configured() || !BrokerSessionStore::isAvailable()) {
+        return;
+    }
+    BrokerSessionStore::Saved saved;
+    if (!BrokerSessionStore::load(brokerAddress(), m_Pins, saved) || !saved.deviceBound) {
+        // Unbound sessions are never stored; a stray record is not trusted.
+        if (saved.token.size() > 0) BrokerSessionStore::clear(brokerAddress());
+        return;
+    }
+
+    setBusy(true);
+    PlankBrokerClient::Config config = clientConfig();
+    BrokerDeviceKey::applyDeviceHooks(config, true);
+    const quint64 generation = m_Generation;
+    const QString address = brokerAddress();
+    QPointer<BrokerController> self(this);
+    QThreadPool::globalInstance()->start([self, config, generation, address, saved]() {
+        int failureKind = -1;
+        int retryAfter = 0;
+        QVector<PlankBroker::Host> hosts;
+        try {
+            hosts = PlankBrokerClient(config).hosts(saved.token);
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, address, saved, failureKind, retryAfter, hosts]() {
+            if (!self || self->m_Generation != generation) {
+                return;
+            }
+            self->setBusy(false);
+            if (failureKind == PlankBrokerError::SessionExpired || failureKind == PlankBrokerError::Denied) {
+                BrokerSessionStore::clear(address);
+                return;
+            }
+            self->m_Token = saved.token;
+            self->m_Username = saved.username;
+            self->m_DeviceBound = true;
+            self->m_SessionStored = true;
+            emit self->signedInChanged();
+            if (failureKind >= 0) {
+                self->handleBearerFailure(static_cast<PlankBrokerError::Kind>(failureKind), retryAfter);
+            }
+            else {
+                self->applyHosts(hosts);
+            }
         }, Qt::QueuedConnection);
     });
 }

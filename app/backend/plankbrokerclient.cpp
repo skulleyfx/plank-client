@@ -1,6 +1,8 @@
 #include "plankbrokerclient.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDebug>
 #include <QEventLoop>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -55,6 +57,9 @@ QString PlankBrokerError::userMessage() const
         return QCoreApplication::translate("PlankBroker",
             "The remote access server asked for an extra sign-in step (a code or passkey). "
             "This client signs in with the password only; ask your administrator to check the broker setup.");
+    case DeviceKeyUnavailable:
+        return QCoreApplication::translate("PlankBroker",
+            "This computer's sign-in key is unavailable. Unlock this computer and try again.");
     case AdmissionToken:
         return QCoreApplication::translate("PlankBroker",
             "The remote access server issued a host admission token, which this client does not support. "
@@ -124,6 +129,23 @@ PlankBrokerClient::Response PlankBrokerClient::request(const QByteArray& method,
     }
     if (!sessionToken.isEmpty()) {
         request.setRawHeader("Authorization", "Bearer " + sessionToken.toLatin1());
+        if (m_Config.deviceSigner) {
+            // Section 14.2: prove possession of the device key the session is
+            // bound to. No key on this device: send as before (a bound
+            // session will answer 401). Signing impossible right now: do not
+            // send an unsigned request that would end a bound session.
+            const qint64 now = QDateTime::currentSecsSinceEpoch();
+            const QByteArray message = PlankBroker::deviceProofMessage(
+                        method, url.path(QUrl::FullyEncoded).toUtf8(), now, sessionToken, payload);
+            const DeviceSignature signature = m_Config.deviceSigner(message);
+            if (signature.status == DeviceSignature::Signed && PlankBroker::isDeviceSignature(signature.signature)) {
+                request.setRawHeader(PlankBroker::deviceTimeHeader(), QByteArray::number(now));
+                request.setRawHeader(PlankBroker::deviceProofHeader(), signature.signature.toLatin1());
+            } else if (signature.status != DeviceSignature::NoKey) {
+                qWarning() << "Remote access: the device key could not sign this request; not sending it";
+                throw PlankBrokerError(PlankBrokerError::DeviceKeyUnavailable);
+            }
+        }
     }
 
     // A fresh manager per request guarantees the encrypted() signal (the pin
@@ -234,11 +256,33 @@ PlankBroker::AuthReply PlankBrokerClient::signIn(const QString& username, QStrin
         throw PlankBrokerError(PlankBrokerError::Denied);
     }
 
-    // Step 1: just the user name; no device key, no method (password).
-    const QJsonObject startBody {{QStringLiteral("username"), username}};
+    // Step 1: the user name, plus this device's key when one is at hand
+    // (section 14.2); no method (password). Never fail because of the key:
+    // without one, or if the broker refuses it, sign in unbound.
+    QJsonObject startBody {{QStringLiteral("username"), username}};
+    bool sentDeviceKey = false;
+    if (m_Config.devicePublicKey) {
+        QString deviceKey;
+        try {
+            deviceKey = m_Config.devicePublicKey();
+        } catch (...) {
+        }
+        if (PlankBroker::isDevicePublicKey(deviceKey)) {
+            startBody.insert(QStringLiteral("device_key"), deviceKey);
+            sentDeviceKey = true;
+        }
+    }
     PlankBroker::AuthReply challenge;
     try {
-        challenge = sendAuth(QStringLiteral("/v1/auth/start"), startBody);
+        try {
+            challenge = sendAuth(QStringLiteral("/v1/auth/start"), startBody);
+        } catch (const PlankBrokerError& error) {
+            // A broker that does not understand device_key answers 400.
+            if (!sentDeviceKey || error.kind() != PlankBrokerError::BadRequest) throw;
+            startBody.remove(QStringLiteral("device_key"));
+            qWarning() << "Remote access: broker refused the device key; signing in unbound";
+            challenge = sendAuth(QStringLiteral("/v1/auth/start"), startBody);
+        }
     } catch (...) {
         password.fill(QChar('\0'));
         throw;

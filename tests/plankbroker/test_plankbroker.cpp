@@ -4,6 +4,7 @@
 #include <QImage>
 
 #include "plankbroker.h"
+#include "brokersessionstore.h"
 
 using namespace PlankBroker;
 
@@ -56,11 +57,39 @@ QString pin(char c)
 }
 }
 
+namespace {
+// Reversible stand-in for DPAPI: proves the entropy binds the sealed bytes.
+class FakeProtector : public BrokerSessionStore::Protector
+{
+public:
+    bool protect(const QByteArray& plain, const QByteArray& entropy, QByteArray& sealed) override
+    {
+        sealed = QByteArray("SEALED:") + QCryptographicHash::hash(entropy, QCryptographicHash::Sha256).toHex() +
+                ':' + plain.toBase64();
+        return true;
+    }
+    bool unprotect(const QByteArray& sealed, const QByteArray& entropy, QByteArray& plain) override
+    {
+        const QByteArray prefix = QByteArray("SEALED:") +
+                QCryptographicHash::hash(entropy, QCryptographicHash::Sha256).toHex() + ':';
+        if (!sealed.startsWith(prefix)) return false;
+        plain = QByteArray::fromBase64(sealed.mid(prefix.size()));
+        return true;
+    }
+};
+}
+
 class TestPlankBroker : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void deviceProofMessageIsCanonical();
+    void deviceKeyAndSignatureEncodings();
+    void authenticatedReplyDeviceBound();
+    void sessionStoreRoundTrip();
+    void sessionStoreRejectsOtherBrokerOrPins();
+    void sessionStoreFileHoldsNoPlaintext();
     void hostImageSha();
     void hostImageVerification();
     void spkiHashMatchesOpenssl();
@@ -502,6 +531,150 @@ void TestPlankBroker::hostImageVerification()
                             R"(","data":"***"})", sha, out));
     QVERIFY(!parseHostImage(R"({"type":"image/png"})", sha, out));
     QVERIFY(!parseHostImage("[]", sha, out));
+}
+
+// Same vector as apps/broker/src/device.rs proof_message_is_canonical.
+void TestPlankBroker::deviceProofMessageIsCanonical()
+{
+    const QByteArray message = deviceProofMessage("post", "/v1/hosts/ws1.example.org/connect", 1800000000,
+                                                  QStringLiteral("tok"), "{}");
+    const QByteArray expected = QByteArray("plank-device-proof-v1\nPOST\n/v1/hosts/ws1.example.org/connect\n1800000000\n") +
+            QCryptographicHash::hash("tok", QCryptographicHash::Sha256).toHex() + '\n' +
+            QCryptographicHash::hash("{}", QCryptographicHash::Sha256).toHex();
+    QCOMPARE(message, expected);
+    // The query is not part of the signed path; GET signs the empty body.
+    QCOMPARE(deviceProofMessage("GET", "/v1/hosts?x=1", 1, QStringLiteral("t"), QByteArray()),
+             deviceProofMessage("get", "/v1/hosts", 1, QStringLiteral("t"), QByteArray()));
+    QVERIFY(deviceProofMessage("GET", "/v1/hosts", 1, QStringLiteral("t"), QByteArray()) !=
+            deviceProofMessage("GET", "/v1/hosts", 2, QStringLiteral("t"), QByteArray()));
+}
+
+void TestPlankBroker::deviceKeyAndSignatureEncodings()
+{
+    // SPKI wrapper for an uncompressed P-256 point is 91 bytes and starts with 0x30.
+    QByteArray point(1, '\x04');
+    point += QByteArray(64, '\x11');
+    const QByteArray spki = p256Spki(point);
+    QCOMPARE(spki.size(), 91);
+    QVERIFY(isDevicePublicKey(QString::fromLatin1(spki.toBase64())));
+    QVERIFY(p256Spki(QByteArray(65, '\0')).isEmpty());
+    QVERIFY(p256Spki(point.left(64)).isEmpty());
+    QVERIFY(!isDevicePublicKey(QStringLiteral("not base64!")));
+    QVERIFY(!isDevicePublicKey(QString()));
+
+    // r || s to DER: strips leading zeros, adds one when the high bit is set.
+    QByteArray raw(64, '\x01');
+    raw[0] = '\x80';
+    raw[32] = '\0';
+    raw[33] = '\x7f';
+    const QByteArray der = ecdsaDer(raw);
+    QCOMPARE(der.at(0), '\x30');
+    QCOMPARE(int(der.at(1)), der.size() - 2);
+    QCOMPARE(der.at(2), '\x02');
+    QCOMPARE(int(der.at(3)), 33);   // 0x00 + 32 bytes
+    QCOMPARE(der.at(4), '\0');
+    QCOMPARE(der.at(5), '\x80');
+    QCOMPARE(der.at(2 + 2 + 33), '\x02');
+    QCOMPARE(int(der.at(2 + 2 + 33 + 1)), 31); // s lost its leading zero
+    QVERIFY(isDeviceSignature(QString::fromLatin1(der.toBase64())));
+    QVERIFY(ecdsaDer(QByteArray(64, '\0')).isEmpty());
+    QVERIFY(ecdsaDer(QByteArray(63, '\x01')).isEmpty());
+    QVERIFY(!isDeviceSignature(QString::fromLatin1(QByteArray(4, '\x30').toBase64())));
+}
+
+void TestPlankBroker::authenticatedReplyDeviceBound()
+{
+    const AuthReply bound = parseAuthReply(200,
+        R"({"state":"authenticated","session_token":"abc","expires_in":432000,"username":"alex","device_bound":true})");
+    QCOMPARE(bound.kind, ReplyKind::Authenticated);
+    QVERIFY(bound.deviceBound);
+    const AuthReply unbound = parseAuthReply(200,
+        R"({"state":"authenticated","session_token":"abc","expires_in":3600,"username":"alex"})");
+    QCOMPARE(unbound.kind, ReplyKind::Authenticated);
+    QVERIFY(!unbound.deviceBound);
+}
+
+void TestPlankBroker::sessionStoreRoundTrip()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeProtector protector;
+    const QStringList pins {QString(64, QLatin1Char('a')), QString(64, QLatin1Char('b'))};
+    BrokerSessionStore::Saved saved;
+    saved.username = QStringLiteral("alex");
+    saved.token = QStringLiteral("tok_ABC-123");
+    saved.deviceBound = true;
+    QVERIFY(BrokerSessionStore::saveTo(dir.path(), protector, QStringLiteral("Broker.Test:29000"), pins, saved));
+
+    // Pin order and address case do not matter.
+    BrokerSessionStore::Saved loaded;
+    const QStringList reordered {pins.at(1), pins.at(0)};
+    QVERIFY(BrokerSessionStore::loadFrom(dir.path(), protector, QStringLiteral("broker.test:29000"), reordered, loaded));
+    QCOMPARE(loaded.username, saved.username);
+    QCOMPARE(loaded.token, saved.token);
+    QVERIFY(loaded.deviceBound);
+
+    BrokerSessionStore::clearIn(dir.path(), QStringLiteral("broker.test:29000"));
+    QVERIFY(!BrokerSessionStore::loadFrom(dir.path(), protector, QStringLiteral("broker.test:29000"), pins, loaded));
+    QVERIFY(loaded.token.isEmpty());
+
+    // Garbage and over-long tokens never decode.
+    BrokerSessionStore::Saved bad;
+    bad.username = QStringLiteral("u");
+    bad.token = QString(600, QLatin1Char('x'));
+    bad.deviceBound = true;
+    QVERIFY(!BrokerSessionStore::decode(BrokerSessionStore::encode(QStringLiteral("b:1"), QStringLiteral("p"), bad),
+                                        QStringLiteral("b:1"), QStringLiteral("p"), loaded));
+    QVERIFY(!BrokerSessionStore::decode("{not json", QStringLiteral("b:1"), QStringLiteral("p"), loaded));
+}
+
+void TestPlankBroker::sessionStoreRejectsOtherBrokerOrPins()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    FakeProtector protector;
+    const QStringList pins {QString(64, QLatin1Char('a'))};
+    BrokerSessionStore::Saved saved;
+    saved.username = QStringLiteral("alex");
+    saved.token = QStringLiteral("tok");
+    saved.deviceBound = true;
+    BrokerSessionStore::Saved loaded;
+
+    // Changed pin: the record is refused and deleted.
+    QVERIFY(BrokerSessionStore::saveTo(dir.path(), protector, QStringLiteral("b.test:29000"), pins, saved));
+    QVERIFY(!BrokerSessionStore::loadFrom(dir.path(), protector, QStringLiteral("b.test:29000"),
+                                          {QString(64, QLatin1Char('c'))}, loaded));
+    QVERIFY(!QFileInfo::exists(BrokerSessionStore::pathFor(dir.path(), QStringLiteral("b.test:29000"))));
+
+    // Another broker has its own file, never this one's token.
+    QVERIFY(BrokerSessionStore::saveTo(dir.path(), protector, QStringLiteral("b.test:29000"), pins, saved));
+    QVERIFY(!BrokerSessionStore::loadFrom(dir.path(), protector, QStringLiteral("other.test:29000"), pins, loaded));
+    QVERIFY(BrokerSessionStore::loadFrom(dir.path(), protector, QStringLiteral("b.test:29000"), pins, loaded));
+
+    // A file copied under another broker's name does not unseal (entropy).
+    QVERIFY(QFile::copy(BrokerSessionStore::pathFor(dir.path(), QStringLiteral("b.test:29000")),
+                        BrokerSessionStore::pathFor(dir.path(), QStringLiteral("x.test:29000"))));
+    QVERIFY(!BrokerSessionStore::loadFrom(dir.path(), protector, QStringLiteral("x.test:29000"), pins, loaded));
+}
+
+void TestPlankBroker::sessionStoreFileHoldsNoPlaintext()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    // A protector that refuses leaves nothing behind.
+    class Refuse : public BrokerSessionStore::Protector {
+    public:
+        bool protect(const QByteArray&, const QByteArray&, QByteArray&) override { return false; }
+        bool unprotect(const QByteArray&, const QByteArray&, QByteArray&) override { return false; }
+    } refuse;
+    BrokerSessionStore::Saved saved;
+    saved.username = QStringLiteral("alex");
+    saved.token = QStringLiteral("secrettoken");
+    saved.deviceBound = true;
+    QVERIFY(!BrokerSessionStore::saveTo(dir.path(), refuse, QStringLiteral("b.test:29000"),
+                                        {QString(64, QLatin1Char('a'))}, saved));
+    QVERIFY(!QFileInfo::exists(BrokerSessionStore::pathFor(dir.path(), QStringLiteral("b.test:29000"))));
+    QVERIFY(QDir(dir.path()).entryList(QDir::Files).isEmpty());
 }
 
 QTEST_APPLESS_MAIN(TestPlankBroker)

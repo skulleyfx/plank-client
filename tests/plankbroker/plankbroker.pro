@@ -4,6 +4,7 @@ TEMPLATE = app
 
 SOURCES += test_plankbroker.cpp
 
-HEADERS += ../../app/backend/plankbroker.h
+HEADERS += ../../app/backend/plankbroker.h \
+    ../../app/backend/brokersessionstore.h
 
 INCLUDEPATH += ../../app/backend

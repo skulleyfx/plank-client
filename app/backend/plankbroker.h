@@ -12,7 +12,8 @@
 //
 // Ported from the Fernweh client's plankbroker.h (Finn Jaeger), cut down to
 // the password-only sign-in and the "admission none" connect that PLANK
-// uses: no OTP, passkey, device keys, enrolment, diagnostics or updates.
+// uses: no OTP, passkey, enrolment, diagnostics or updates (device-bound
+// sessions, section 14.2, are supported).
 
 #include <QBuffer>
 #include <QByteArray>
@@ -320,6 +321,7 @@ struct AuthReply {
     int expiresIn = 0;
     QString username;
     int retryAfter = 0;
+    bool deviceBound = false; // section 14.2; absent means an unbound session
 };
 
 // {"state":"challenge","conversation_id","prompts":[{id,style,text}]}
@@ -354,7 +356,7 @@ inline bool parseChallenge(const QJsonObject& object, AuthReply& reply)
 }
 
 // {"state":"authenticated","session_token","expires_in","username",...}.
-// Unknown extra fields (device_bound, passkey_setup_available) are ignored.
+// device_bound is read (section 14.2); other extra fields are ignored.
 inline bool parseAuthenticated(const QJsonObject& object, AuthReply& reply)
 {
     const QString token = object.value(QStringLiteral("session_token")).toString();
@@ -369,6 +371,7 @@ inline bool parseAuthenticated(const QJsonObject& object, AuthReply& reply)
     reply.sessionToken = token;
     reply.expiresIn = expires.isUndefined() ? 0 : expires.toInt();
     reply.username = username;
+    reply.deviceBound = object.value(QStringLiteral("device_bound")).toBool(false);
     reply.kind = ReplyKind::Authenticated;
     return true;
 }
@@ -666,6 +669,96 @@ inline QString hostActionPath(const QString& hostId, const QString& action)
 {
     return QStringLiteral("/v1/hosts/") + QString::fromLatin1(QUrl::toPercentEncoding(hostId)) +
             QLatin1Char('/') + action;
+}
+
+// ---------------------------------------------------------------------------
+// Device-bound sessions (section 14.2). Ported from the Fernweh client
+// (Finn Jaeger, GPLv3).
+// ---------------------------------------------------------------------------
+
+// Standard (padded) base64 only; no URL alphabet, no whitespace.
+inline bool decodeStandardBase64(const QString& value, QByteArray& decoded)
+{
+    const QByteArray encoded = value.toLatin1();
+    if (value.isEmpty() || encoded.size() % 4 != 0) return false;
+    for (const char c : encoded) {
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '+' || c == '/' || c == '=')) return false;
+    }
+    const QByteArray::FromBase64Result result =
+            QByteArray::fromBase64Encoding(encoded, QByteArray::Base64Encoding);
+    if (!result) return false;
+    decoded = result.decoded;
+    return true;
+}
+
+// The broker accepts P-256 SPKI DER keys of at most 200 bytes (91 in practice).
+constexpr int MaximumDevicePublicKeyBytes = 200;
+// A DER ECDSA P-256 signature is at most 72 bytes.
+constexpr int MaximumDeviceSignatureBytes = 72;
+constexpr int MinimumDeviceSignatureBytes = 8;
+inline QByteArray deviceTimeHeader() { return QByteArrayLiteral("X-Plank-Device-Time"); }
+inline QByteArray deviceProofHeader() { return QByteArrayLiteral("X-Plank-Device-Proof"); }
+
+// "device_key" for /v1/auth/start: standard base64 of a DER SubjectPublicKeyInfo.
+inline bool isDevicePublicKey(const QString& value)
+{
+    QByteArray decoded;
+    return decodeStandardBase64(value, decoded) && !decoded.isEmpty() &&
+            decoded.size() <= MaximumDevicePublicKeyBytes && decoded.at(0) == '\x30';
+}
+
+// X-Plank-Device-Proof value: standard base64 of a DER ECDSA signature.
+inline bool isDeviceSignature(const QString& value)
+{
+    QByteArray decoded;
+    return decodeStandardBase64(value, decoded) && decoded.size() >= MinimumDeviceSignatureBytes &&
+            decoded.size() <= MaximumDeviceSignatureBytes && decoded.at(0) == '\x30';
+}
+
+// The UTF-8 message a device proof signs (apps/broker/src/device.rs):
+//   plank-device-proof-v1\n<METHOD>\n<path>\n<time>\n<hex sha256(token)>\n<hex sha256(body)>
+// METHOD upper case, path exactly as sent without the query, time in unix
+// seconds (the broker accepts device_proof_skew_secs either way and refuses a
+// replayed signature), body the exact request bytes (empty for GET), hex
+// lower case.
+inline QByteArray deviceProofMessage(const QByteArray& method, const QByteArray& path, qint64 unixTime,
+                                     const QString& sessionToken, const QByteArray& body)
+{
+    const int query = path.indexOf('?');
+    QByteArray message("plank-device-proof-v1\n");
+    message += method.toUpper();
+    message += '\n';
+    message += query < 0 ? path : path.left(query);
+    message += '\n';
+    message += QByteArray::number(unixTime);
+    message += '\n';
+    message += QCryptographicHash::hash(sessionToken.toUtf8(), QCryptographicHash::Sha256).toHex();
+    message += '\n';
+    message += QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex();
+    return message;
+}
+
+// CNG exports an uncompressed P-256 point and signs as fixed-width r || s;
+// the broker wants SPKI DER and ASN.1 DER ECDSA respectively.
+inline QByteArray p256Spki(const QByteArray& point)
+{
+    if (point.size() != 65 || point.front() != '\x04' || point.mid(1) == QByteArray(64, '\0')) return {};
+    return QByteArray::fromHex("3059301306072a8648ce3d020106082a8648ce3d030107034200") + point;
+}
+
+inline QByteArray ecdsaDer(const QByteArray& raw)
+{
+    if (raw.size() != 64) return {};
+    const auto integer = [](QByteArray value) {
+        while (value.size() > 1 && value.front() == '\0') value.remove(0, 1);
+        if (value == QByteArray(1, '\0')) return QByteArray();
+        if (static_cast<unsigned char>(value.front()) & 0x80) value.prepend('\0');
+        return QByteArray(1, '\x02') + QByteArray(1, char(value.size())) + value;
+    };
+    const QByteArray r = integer(raw.left(32)), s = integer(raw.mid(32));
+    if (r.isEmpty() || s.isEmpty()) return {};
+    return QByteArray(1, '\x30') + QByteArray(1, char(r.size() + s.size())) + r + s;
 }
 
 // ---------------------------------------------------------------------------

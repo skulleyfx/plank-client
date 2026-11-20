@@ -131,7 +131,7 @@ win32 {
     }
 
     INCLUDEPATH += $$PWD/../libs/windows/include
-    LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib
+    LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib ncrypt.lib crypt32.lib
 
     # windows.h defines min/max as macros, which break std::min/std::max and
     # std::numeric_limits<T>::max(). dxva2.cpp already worked around this
@@ -268,6 +268,8 @@ SOURCES += \
     backend/computermanager.cpp \
     backend/relaywakeclient.cpp \
     backend/plankbrokerclient.cpp \
+    backend/brokerdevicekey.cpp \
+    backend/brokersessionstore.cpp \
     gui/brokercontroller.cpp \
     cli/commandlineparser.cpp \
     cli/startstream.cpp \
@@ -313,6 +315,8 @@ HEADERS += \
     backend/relaywakeclient.h \
     backend/plankbroker.h \
     backend/plankbrokerclient.h \
+    backend/brokerdevicekey.h \
+    backend/brokersessionstore.h \
     gui/brokercontroller.h \
     cli/commandlineparser.h \
     cli/startstream.h \

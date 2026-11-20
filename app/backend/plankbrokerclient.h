@@ -10,6 +10,7 @@
 #include <QVector>
 
 #include <exception>
+#include <functional>
 
 // Blocking HTTPS client for the PLANK broker public API. Each request uses a
 // fresh QNetworkAccessManager and a local event loop, so calls are safe from
@@ -20,8 +21,9 @@
 // consulted and verification is never disabled. An empty pin list refuses to
 // connect.
 //
-// Ported from the Fernweh client (Finn Jaeger), without device-bound
-// sessions, passkeys, enrolment, diagnostics or downloads.
+// Ported from the Fernweh client (Finn Jaeger, GPLv3), with device-bound
+// sessions (section 14.2) but without passkeys, enrolment, diagnostics or
+// downloads.
 class PlankBrokerError : public std::exception
 {
 public:
@@ -38,6 +40,7 @@ public:
         AdmissionToken,  // broker issued a host admission token (not supported)
         ServerBusy,      // HTTP 5xx (broker or relay unavailable, no free port)
         BadRequest,      // HTTP 400 (client and broker disagree)
+        DeviceKeyUnavailable, // local device key could not sign right now; retry
     };
 
     PlankBrokerError(Kind kind, int retryAfter = 0) : m_Kind(kind), m_RetryAfter(retryAfter) {}
@@ -57,10 +60,28 @@ private:
 class PlankBrokerClient
 {
 public:
+    // Device-bound sessions (section 14.2); both optional, called on the
+    // requesting thread.
+    // devicePublicKey: base64 SPKI of this device's key for the broker
+    //   (created on first use), or empty to sign in unbound.
+    // deviceSigner: signature over a proof message for a bearer request.
+    //   NoKey sends the request without proof headers; Failed sends nothing
+    //   and throws DeviceKeyUnavailable, so a bound session is never signed
+    //   out just because signing was briefly impossible.
+    struct DeviceSignature {
+        enum Status { Signed, NoKey, Failed };
+        Status status = Failed;
+        QString signature;
+    };
+    using DevicePublicKeyProvider = std::function<QString()>;
+    using DeviceSigner = std::function<DeviceSignature(const QByteArray& message)>;
+
     struct Config {
         QString host;
         quint16 port = PlankBroker::DefaultPort;
         QStringList pins;
+        DevicePublicKeyProvider devicePublicKey;
+        DeviceSigner deviceSigner;
         int requestTimeoutMs = 0; // 0 = built-in per request kind
     };
 

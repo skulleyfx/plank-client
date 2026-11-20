@@ -1,0 +1,165 @@
+#pragma once
+
+// Remembers a device-bound broker session across PLANK restarts, so people
+// are not asked for the password every time they open the app (the broker
+// keeps the session for days and renews the AD ticket).
+//
+// Ported in spirit from the Fernweh client (Finn Jaeger, GPLv3):
+// app/backend/brokersessionstore.{h,cpp}.
+//
+// What is stored: the broker's opaque session token, the confirmed user name
+// and the device-bound flag, together with the broker address and the SHA-256
+// of the SPKI pin list they belong to -- never a password. On Windows the
+// JSON is protected with DPAPI (CryptProtectData, current user scope, the
+// address and pin id as optional entropy) and written to
+// <AppLocalData>/broker-sessions/<sha256(address)>.dat. Elsewhere nothing is
+// persisted. A record whose address or pins no longer match is deleted.
+
+#include <QByteArray>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QString>
+#include <QStringList>
+
+namespace BrokerSessionStore {
+
+struct Saved
+{
+    QString username;
+    QString token;
+    bool deviceBound = false;
+};
+
+// Seals/unseals bytes for the current user. Real: DPAPI (Windows). Tests: fake.
+class Protector
+{
+public:
+    virtual ~Protector() = default;
+    virtual bool protect(const QByteArray& plain, const QByteArray& entropy, QByteArray& sealed) = 0;
+    virtual bool unprotect(const QByteArray& sealed, const QByteArray& entropy, QByteArray& plain) = 0;
+};
+
+inline QString normalizedAddress(const QString& address) { return address.trimmed().toLower(); }
+
+// Identifies the pin set (order and case independent).
+inline QString pinsId(QStringList pins)
+{
+    for (QString& pin : pins) pin = pin.trimmed().toLower();
+    pins.sort();
+    return QString::fromLatin1(QCryptographicHash::hash(pins.join(QLatin1Char('\n')).toUtf8(),
+                                                        QCryptographicHash::Sha256).toHex());
+}
+
+inline QByteArray entropyFor(const QString& address, const QString& pins)
+{
+    return (normalizedAddress(address) + QLatin1Char('|') + pins).toUtf8();
+}
+
+inline QByteArray encode(const QString& address, const QString& pins, const Saved& saved)
+{
+    QJsonObject object;
+    object.insert(QStringLiteral("v"), 1);
+    object.insert(QStringLiteral("broker"), normalizedAddress(address));
+    object.insert(QStringLiteral("pins"), pins);
+    object.insert(QStringLiteral("device_bound"), saved.deviceBound);
+    object.insert(QStringLiteral("user"), saved.username);
+    object.insert(QStringLiteral("token"), saved.token);
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+inline bool decode(const QByteArray& data, const QString& address, const QString& pins, Saved& saved)
+{
+    saved = Saved();
+    if (data.isEmpty() || data.size() > 4096) return false;
+    QJsonParseError error {};
+    const QJsonDocument document = QJsonDocument::fromJson(data, &error);
+    if (error.error != QJsonParseError::NoError || !document.isObject()) return false;
+    const QJsonObject object = document.object();
+    if (object.value(QStringLiteral("v")).toInt() != 1 ||
+            !object.value(QStringLiteral("device_bound")).isBool() ||
+            object.value(QStringLiteral("broker")).toString() != normalizedAddress(address) ||
+            object.value(QStringLiteral("pins")).toString() != pins) return false;
+    const QString username = object.value(QStringLiteral("user")).toString();
+    const QString token = object.value(QStringLiteral("token")).toString();
+    if (username.isEmpty() || username.size() > 255 || token.isEmpty() || token.size() > 512) return false;
+    for (const QChar c : token) {
+        if (c.unicode() < 0x21 || c.unicode() > 0x7e) return false;
+    }
+    saved.username = username;
+    saved.token = token;
+    saved.deviceBound = object.value(QStringLiteral("device_bound")).toBool();
+    return true;
+}
+
+inline QString pathFor(const QString& directory, const QString& address)
+{
+    if (directory.isEmpty() || address.trimmed().isEmpty()) return QString();
+    return QDir(directory).filePath(QString::fromLatin1(
+        QCryptographicHash::hash(normalizedAddress(address).toUtf8(), QCryptographicHash::Sha256).toHex()) +
+        QStringLiteral(".dat"));
+}
+
+inline void clearIn(const QString& directory, const QString& address)
+{
+    const QString path = pathFor(directory, address);
+    if (!path.isEmpty()) QFile::remove(path);
+}
+
+inline bool saveTo(const QString& directory, Protector& protector, const QString& address,
+                   const QStringList& pins, const Saved& saved)
+{
+    const QString path = pathFor(directory, address);
+    if (path.isEmpty() || saved.username.isEmpty() || saved.token.isEmpty()) return false;
+    const QString id = pinsId(pins);
+    QByteArray plain = encode(address, id, saved);
+    QByteArray sealed;
+    const bool sealedOk = plain.size() <= 4096 && protector.protect(plain, entropyFor(address, id), sealed);
+    plain.fill('\0');
+    if (!sealedOk || sealed.isEmpty()) return false;
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(sealed) == sealed.size() && file.commit();
+}
+
+// false when nothing usable is stored; an unreadable, undecryptable or
+// mismatching (other address / other pins) record is deleted.
+inline bool loadFrom(const QString& directory, Protector& protector, const QString& address,
+                     const QStringList& pins, Saved& saved)
+{
+    saved = Saved();
+    const QString path = pathFor(directory, address);
+    if (path.isEmpty()) return false;
+    QFile file(path);
+    if (!file.exists()) return false;
+    if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > 16384) {
+        file.close();
+        clearIn(directory, address);
+        return false;
+    }
+    const QByteArray sealed = file.readAll();
+    file.close();
+    const QString id = pinsId(pins);
+    QByteArray plain;
+    const bool ok = protector.unprotect(sealed, entropyFor(address, id), plain) &&
+            decode(plain, address, id, saved);
+    plain.fill('\0');
+    if (!ok) {
+        saved = Saved();
+        clearIn(directory, address);
+    }
+    return ok;
+}
+
+// The real store: DPAPI under <AppLocalData>/broker-sessions on Windows;
+// unavailable (never persists) elsewhere.
+bool isAvailable();
+bool save(const QString& address, const QStringList& pins, const Saved& saved);
+bool load(const QString& address, const QStringList& pins, Saved& saved);
+void clear(const QString& address);
+
+}

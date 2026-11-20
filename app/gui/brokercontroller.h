@@ -21,8 +21,12 @@
 // Optional: nothing happens until a broker address and at least one SPKI pin
 // are configured, and the direct LAN bookmarks never go through this class.
 //
-// The session token lives in memory only and is dropped on sign-out. No
-// password is ever stored; it is used for the one sign-in request only.
+// A device-bound session (Windows: per-user non-exportable CNG key, every
+// request signed) is stored with DPAPI so it survives closing PLANK and is
+// resumed at start; it is deleted on sign-out or when the broker refuses it.
+// An unbound session (no key, or a broker that did not bind) stays in memory
+// only and is logged out on quit. No password is ever stored; it is used for
+// the one sign-in request only.
 // (Qt strings are copied internally, so nothing here promises to erase
 // secrets from memory.)
 //
@@ -124,6 +128,7 @@ private:
     void loadSettings();
     void setBusy(bool busy);
     void clearSession();
+    void resumeSession();
     void signOutLocally(const QString& message);
     void applyHosts(const QVector<PlankBroker::Host>& hosts);
     void startKeepalive(const QString& hostId, int expiresIn);
@@ -141,6 +146,8 @@ private:
 
     QString m_Token;
     QString m_Username;
+    bool m_DeviceBound = false;   // section 14.2: requests carry a device proof
+    bool m_SessionStored = false; // DPAPI copy exists; kept on quit
     bool m_Busy = false;
     QVariantList m_Hosts;
     quint64 m_Generation = 0;
