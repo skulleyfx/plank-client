@@ -312,6 +312,19 @@ QVector<PlankBroker::Host> PlankBrokerClient::hosts(const QString& sessionToken)
     return hosts;
 }
 
+QByteArray PlankBrokerClient::hostImage(const QString& sessionToken, const QString& hostId,
+                                        const QString& expectedSha256) const
+{
+    if (sessionToken.isEmpty()) throw PlankBrokerError(PlankBrokerError::SessionExpired);
+    if (!PlankBroker::isHostId(hostId)) throw PlankBrokerError(PlankBrokerError::Denied);
+    const Response response = request("GET", PlankBroker::hostActionPath(hostId, QStringLiteral("image")),
+                                      nullptr, sessionToken);
+    throwForBearerStatus(response.status, response.body);
+    QByteArray png;
+    if (!PlankBroker::parseHostImage(response.body, expectedSha256, png)) return QByteArray();
+    return png;
+}
+
 PlankBroker::Lease PlankBrokerClient::connect(const QString& sessionToken, const QString& hostId) const
 {
     if (sessionToken.isEmpty()) throw PlankBrokerError(PlankBrokerError::SessionExpired);

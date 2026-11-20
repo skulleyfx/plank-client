@@ -3,7 +3,13 @@
 #include "settings/plankclientpolicy.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QPointer>
 #include <QSettings>
 #include <QThreadPool>
@@ -36,6 +42,57 @@ qint64 nowMs()
     }();
     return monotonic.elapsed();
 }
+
+constexpr int MaximumCachedImages = 64;
+}
+
+QString BrokerController::thumbDirectory()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) +
+            QStringLiteral("/broker-thumbs");
+}
+
+QByteArray BrokerController::readCachedImage(const QString& sha256)
+{
+    if (!PlankBroker::isCanonicalSha256Hex(sha256)) {
+        return QByteArray();
+    }
+    const QString path = thumbDirectory() + QLatin1Char('/') + sha256 + QStringLiteral(".png");
+    QFile file(path);
+    if (!file.exists()) {
+        return QByteArray();
+    }
+    QByteArray png;
+    if (file.open(QIODevice::ReadOnly) && file.size() <= PlankBroker::MaximumHostImageBytes) {
+        png = file.readAll();
+    }
+    file.close();
+
+    // Re-verify through the same checks as a fresh download.
+    const QByteArray wrapper = QByteArray("{\"type\":\"image/png\",\"sha256\":\"") + sha256.toLatin1() +
+            "\",\"data\":\"" + png.toBase64() + "\"}";
+    QByteArray verified;
+    if (png.isEmpty() || wrapper.size() > PlankBroker::MaximumReplyBytes ||
+            !PlankBroker::parseHostImage(wrapper, sha256, verified)) {
+        QFile::remove(path);
+        return QByteArray();
+    }
+    return verified;
+}
+
+QImage BrokerImageProvider::requestImage(const QString& id, QSize* size, const QSize& requestedSize)
+{
+    QImage image;
+    const QByteArray png = BrokerController::readCachedImage(id);
+    if (!png.isEmpty() && image.loadFromData(png, "PNG")) {
+        if (requestedSize.isValid() && requestedSize.width() > 0 && requestedSize.height() > 0) {
+            image = image.scaled(requestedSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+    }
+    if (size != nullptr) {
+        *size = image.size();
+    }
+    return image;
 }
 
 BrokerController::BrokerController(QObject* parent)
@@ -178,6 +235,9 @@ void BrokerController::clearSession()
     m_Token.clear();
     m_Username.clear();
     m_Hosts.clear();
+    m_ImageQueue.clear();
+    m_ImageFailed.clear();
+    m_ImageFetching = false;
     m_Busy = false;
     emit signedInChanged();
     emit hostsChanged();
@@ -295,10 +355,115 @@ void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
         entry.insert(QStringLiteral("connectable"), host.connectable);
         entry.insert(QStringLiteral("reason"), host.reason);
         entry.insert(QStringLiteral("state"), state);
+        entry.insert(QStringLiteral("imageSha"), host.imageSha256);
+        if (!host.imageSha256.isEmpty()) {
+            if (!m_ImageReady.contains(host.imageSha256) && !readCachedImage(host.imageSha256).isEmpty()) {
+                m_ImageReady.insert(host.imageSha256);
+            }
+            if (m_ImageReady.contains(host.imageSha256)) {
+                entry.insert(QStringLiteral("image"),
+                             QStringLiteral("image://plankhost/") + host.imageSha256);
+            }
+            else if (!m_ImageFailed.contains(host.imageSha256)) {
+                const QPair<QString, QString> wanted(host.id, host.imageSha256);
+                if (!m_ImageQueue.contains(wanted)) {
+                    m_ImageQueue.append(wanted);
+                }
+            }
+        }
         list.append(entry);
     }
     m_Hosts = list;
     emit hostsChanged();
+    fetchNextImage();
+}
+
+// Fetches one missing picture at a time, off the UI thread. A failure (older
+// broker, 404, bad hash, bad image) is remembered for the session and skipped;
+// only an expired session stops the queue.
+void BrokerController::fetchNextImage()
+{
+    if (m_ImageFetching || !signedIn()) {
+        return;
+    }
+    while (!m_ImageQueue.isEmpty() && m_ImageReady.contains(m_ImageQueue.first().second)) {
+        m_ImageQueue.removeFirst();
+    }
+    if (m_ImageQueue.isEmpty()) {
+        return;
+    }
+    const QPair<QString, QString> next = m_ImageQueue.takeFirst();
+    m_ImageFetching = true;
+    const PlankBrokerClient::Config config = clientConfig();
+    const QString token = m_Token;
+    const quint64 generation = m_Generation;
+    QPointer<BrokerController> self(this);
+    QThreadPool::globalInstance()->start([self, config, token, generation, next]() {
+        int failureKind = -1;
+        int retryAfter = 0;
+        bool stored = false;
+        try {
+            const QByteArray png = PlankBrokerClient(config).hostImage(token, next.first, next.second);
+            if (!png.isEmpty()) {
+                QDir().mkpath(BrokerController::thumbDirectory());
+                QSaveFile file(BrokerController::thumbDirectory() + QLatin1Char('/') + next.second +
+                               QStringLiteral(".png"));
+                if (file.open(QIODevice::WriteOnly) && file.write(png) == png.size()) {
+                    stored = file.commit();
+                }
+            }
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, next, failureKind, retryAfter, stored]() {
+            if (!self || self->m_Generation != generation) {
+                return;
+            }
+            self->m_ImageFetching = false;
+            if (failureKind == PlankBrokerError::SessionExpired) {
+                self->m_ImageQueue.clear();
+                self->handleBearerFailure(PlankBrokerError::SessionExpired, retryAfter);
+                return;
+            }
+            if (!stored) {
+                self->m_ImageFailed.insert(next.second);
+            }
+            else {
+                self->m_ImageReady.insert(next.second);
+                self->pruneImageCache();
+                const QString url = QStringLiteral("image://plankhost/") + next.second;
+                for (QVariant& value : self->m_Hosts) {
+                    QVariantMap entry = value.toMap();
+                    if (entry.value(QStringLiteral("imageSha")).toString() == next.second) {
+                        entry.insert(QStringLiteral("image"), url);
+                        value = entry;
+                    }
+                }
+                emit self->hostsChanged();
+            }
+            self->fetchNextImage();
+        }, Qt::QueuedConnection);
+    });
+}
+
+// Keeps at most 64 cached pictures, dropping the oldest that no listed host
+// currently uses.
+void BrokerController::pruneImageCache()
+{
+    QSet<QString> wanted;
+    for (const QVariant& value : std::as_const(m_Hosts)) {
+        wanted.insert(value.toMap().value(QStringLiteral("imageSha")).toString());
+    }
+    QDir dir(thumbDirectory());
+    QFileInfoList files = dir.entryInfoList(QStringList() << QStringLiteral("*.png"), QDir::Files, QDir::Time);
+    // QDir::Time sorts newest first.
+    for (int i = files.size() - 1; i >= 0 && files.size() > MaximumCachedImages; --i) {
+        if (!wanted.contains(files.at(i).completeBaseName())) {
+            QFile::remove(files.at(i).absoluteFilePath());
+            files.removeAt(i);
+        }
+    }
 }
 
 void BrokerController::refreshHosts()

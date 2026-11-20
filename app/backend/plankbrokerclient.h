@@ -87,6 +87,11 @@ public:
     PlankBroker::Lease connect(const QString& sessionToken, const QString& hostId) const;
     // Returns the seconds the lease now lasts.
     int keepalive(const QString& sessionToken, const QString& hostId) const;
+    // Verified PNG bytes for a host picture (empty on any verification
+    // failure, e.g. wrong hash). Uses the same pinned JSON path as hosts().
+    // Throws like hosts() on transport and session errors.
+    QByteArray hostImage(const QString& sessionToken, const QString& hostId,
+                         const QString& expectedSha256) const;
     void logout(const QString& sessionToken) const;
 
     struct Response {

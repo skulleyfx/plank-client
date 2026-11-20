@@ -326,7 +326,7 @@ Item {
 
                 delegate: Rectangle {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 64
+                    Layout.preferredHeight: 72
                     color: "transparent"
                     border.width: 1
                     border.color: brand.hairline
@@ -337,6 +337,15 @@ Item {
                         anchors.rightMargin: theme.spaceMedium
                         spacing: theme.spaceMedium
 
+                        Image {
+                            Layout.preferredWidth: 48
+                            Layout.preferredHeight: 48
+                            source: modelData.image ? modelData.image : "qrc:/res/host-default.png"
+                            sourceSize: Qt.size(96, 96)
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: true
+                        }
                         // gold dot = online, grey = offline
                         Rectangle {
                             width: 10

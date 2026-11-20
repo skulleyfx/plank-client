@@ -3,11 +3,16 @@
 #include "backend/plankbroker.h"
 #include "backend/plankbrokerclient.h"
 
+#include <QHash>
 #include <QObject>
+#include <QPair>
+#include <QQuickImageProvider>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
 #include <QVariantList>
+#include <QVector>
 
 // QML-facing state machine for PLANK "Remote access" (broker) mode:
 // broker settings, password sign-in, the host list, connect through a leased
@@ -24,6 +29,16 @@
 // All network calls run on the global thread pool (PlankBrokerClient blocks);
 // results come back on the UI thread. A generation counter drops results that
 // arrive after a sign-out.
+// Serves image://plankhost/<sha256> from the on-disk picture cache. Every read
+// is re-verified (file size, sha256 of the bytes equals the name, decodable
+// PNG of an allowed size), so a tampered cache file is never shown.
+class BrokerImageProvider : public QQuickImageProvider
+{
+public:
+    BrokerImageProvider() : QQuickImageProvider(QQuickImageProvider::Image) {}
+    QImage requestImage(const QString& id, QSize* size, const QSize& requestedSize) override;
+};
+
 class BrokerController : public QObject
 {
     Q_OBJECT
@@ -67,6 +82,12 @@ public:
     // Stops renewing the lease (it lapses on its own); stays signed in.
     Q_INVOKABLE void releaseLease();
 
+    // <CacheLocation>/broker-thumbs, where verified host pictures are kept.
+    static QString thumbDirectory();
+    // Reads and re-verifies a cached picture; empty when absent or invalid
+    // (an invalid file is removed).
+    static QByteArray readCachedImage(const QString& sha256);
+
 signals:
     void settingsChanged();
     void signedInChanged();
@@ -103,6 +124,8 @@ private:
     void stopKeepalive();
     void scheduleKeepalive();
     void sendKeepalive();
+    void fetchNextImage();
+    void pruneImageCache();
     void handleBearerFailure(const PlankBrokerError::Kind kind, int retryAfter);
 
     QString m_Host;
@@ -115,6 +138,13 @@ private:
     bool m_Busy = false;
     QVariantList m_Hosts;
     quint64 m_Generation = 0;
+
+    // Host pictures: sha256 values known to be verified on disk, the queue of
+    // (host id, sha256) still to fetch, and values that failed this session.
+    QSet<QString> m_ImageReady;
+    QVector<QPair<QString, QString>> m_ImageQueue;
+    QSet<QString> m_ImageFailed;
+    bool m_ImageFetching = false;
 
     QString m_LeaseHostId;
     QString m_LeaseHostName;

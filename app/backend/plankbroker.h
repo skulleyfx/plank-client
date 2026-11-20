@@ -14,8 +14,11 @@
 // the password-only sign-in and the "admission none" connect that PLANK
 // uses: no OTP, passkey, device keys, enrolment, diagnostics or updates.
 
+#include <QBuffer>
 #include <QByteArray>
 #include <QCryptographicHash>
+#include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -35,6 +38,9 @@ constexpr quint16 DefaultPort = 29000;
 constexpr int MaximumReplyBytes = 256 * 1024;
 constexpr int MaximumTokenLength = 512;
 constexpr int MaximumHosts = 256;
+constexpr int MaximumHostImageBytes = 128 * 1024;
+constexpr int MinimumHostImageSide = 16;
+constexpr int MaximumHostImageSide = 256;
 constexpr int MaximumPrompts = 8;
 constexpr int DefaultRetryAfterSeconds = 30;
 constexpr int MaximumRetryAfterSeconds = 3600;
@@ -443,6 +449,9 @@ struct Host {
     QStringList connectedUsers;
     bool connectable = false;
     QString reason;
+    // Optional picture hash (64 lower-case hex); empty when the broker sends
+    // none or sends something invalid.
+    QString imageSha256;
 };
 
 inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
@@ -487,6 +496,11 @@ inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
         }
         host.connectable = connectable.toBool();
         host.reason = reason.toString();
+        // An invalid image hash is ignored; it never fails the host list.
+        const QJsonValue imageSha = entry.value(QStringLiteral("image_sha256"));
+        if (imageSha.isString() && isCanonicalSha256Hex(imageSha.toString())) {
+            host.imageSha256 = imageSha.toString();
+        }
         if (!isDisplayText(host.name, 253) || !isDisplayText(host.inUseBy, 255) ||
                 !isDisplayText(host.reason, 200)) {
             return false;
@@ -494,6 +508,45 @@ inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
         parsed.append(host);
     }
     hosts = parsed;
+    return true;
+}
+
+// Parses and verifies a /v1/hosts/{id}/image reply: type image/png, standard
+// base64 of at most 128 KiB, sha256(data) equal to expectedSha256, and a PNG
+// that decodes to 16..256 pixels per side. On success returns the verified PNG
+// bytes in pngOut; on any failure pngOut is cleared.
+inline bool parseHostImage(const QByteArray& body, const QString& expectedSha256, QByteArray& pngOut)
+{
+    pngOut.clear();
+    if (!isCanonicalSha256Hex(expectedSha256)) return false;
+    QJsonObject object;
+    if (!parseObject(body, object)) return false;
+    if (object.value(QStringLiteral("type")).toString() != QLatin1String("image/png")) return false;
+    const QJsonValue sha = object.value(QStringLiteral("sha256"));
+    const QJsonValue data = object.value(QStringLiteral("data"));
+    if (!sha.isString() || sha.toString() != expectedSha256 || !data.isString()) return false;
+    const QByteArray encoded = data.toString().toLatin1();
+    // 4 base64 characters per 3 bytes: refuse before decoding anything large.
+    if (encoded.size() > (MaximumHostImageBytes / 3 + 1) * 4) return false;
+    const QByteArray::FromBase64Result decoded = QByteArray::fromBase64Encoding(encoded, QByteArray::Base64Encoding);
+    if (!decoded || decoded.decoded.isEmpty() || decoded.decoded.size() > MaximumHostImageBytes) return false;
+    const QByteArray png = decoded.decoded;
+    const QString actual = QString::fromLatin1(QCryptographicHash::hash(png, QCryptographicHash::Sha256).toHex());
+    if (actual != expectedSha256) return false;
+
+    QBuffer buffer;
+    buffer.setData(png);
+    if (!buffer.open(QIODevice::ReadOnly)) return false;
+    QImageReader reader(&buffer, "png");
+    reader.setAllocationLimit(8); // MiB; a 256x256 RGBA image is 0.25 MiB
+    const QSize size = reader.size(); // header only
+    if (size.width() < MinimumHostImageSide || size.height() < MinimumHostImageSide ||
+            size.width() > MaximumHostImageSide || size.height() > MaximumHostImageSide) {
+        return false;
+    }
+    const QImage image = reader.read();
+    if (image.isNull() || image.width() != size.width() || image.height() != size.height()) return false;
+    pngOut = png;
     return true;
 }
 

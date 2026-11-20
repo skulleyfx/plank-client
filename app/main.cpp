@@ -954,6 +954,7 @@ int main(int argc, char *argv[])
     }
 
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("plankhost"), new BrokerImageProvider());
     QString initialView;
     switch (commandLineParserResult) {
     case GlobalCommandLineParser::NormalStartRequested:

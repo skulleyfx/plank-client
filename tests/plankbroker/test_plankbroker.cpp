@@ -1,4 +1,7 @@
 #include <QtTest>
+#include <QBuffer>
+#include <QColor>
+#include <QImage>
 
 #include "plankbroker.h"
 
@@ -22,6 +25,31 @@ QByteArray testCert()
     return QByteArray::fromHex(QByteArray(TestCertHex));
 }
 
+QByteArray pngBytes(int w, int h)
+{
+    QImage image(w, h, QImage::Format_ARGB32);
+    image.fill(QColor(40, 90, 160));
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    image.save(&buffer, "PNG");
+    return bytes;
+}
+
+QByteArray imageReply(const QByteArray& data, const QString& sha, const QString& type = QStringLiteral("image/png"))
+{
+    QJsonObject object;
+    object.insert(QStringLiteral("type"), type);
+    object.insert(QStringLiteral("sha256"), sha);
+    object.insert(QStringLiteral("data"), QString::fromLatin1(data.toBase64()));
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+QString shaOf(const QByteArray& data)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
 QString pin(char c)
 {
     return QString(64, QLatin1Char(c));
@@ -33,6 +61,8 @@ class TestPlankBroker : public QObject
     Q_OBJECT
 
 private slots:
+    void hostImageSha();
+    void hostImageVerification();
     void spkiHashMatchesOpenssl();
     void spkiPinMatchAndMismatch();
     void garbageCertificateNeverMatches();
@@ -415,6 +445,63 @@ void TestPlankBroker::keepaliveSchedule()
     schedule.stop();
     QVERIFY(!schedule.active());
     QCOMPARE(schedule.nextDelayMs(0), qint64(-1));
+}
+
+void TestPlankBroker::hostImageSha()
+{
+    const QByteArray head = R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"image_sha256":")";
+    QVector<Host> hosts;
+    QVERIFY(parseHosts(head + QByteArray(64, 'a') + "\"}]}", hosts));
+    QCOMPARE(hosts.first().imageSha256, QString(64, QLatin1Char('a')));
+    // Invalid values are ignored, not fatal.
+    QVERIFY(parseHosts(head + QByteArray(63, 'a') + "\"}]}", hosts));
+    QVERIFY(hosts.first().imageSha256.isEmpty());
+    QVERIFY(parseHosts(head + QByteArray(64, 'A') + "\"}]}", hosts));
+    QVERIFY(hosts.first().imageSha256.isEmpty());
+    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"image_sha256":5}]})", hosts));
+    QVERIFY(hosts.first().imageSha256.isEmpty());
+    // Older brokers: no field.
+    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true}]})", hosts));
+    QVERIFY(hosts.first().imageSha256.isEmpty());
+}
+
+void TestPlankBroker::hostImageVerification()
+{
+    QByteArray out;
+    const QByteArray png = pngBytes(64, 64);
+    const QString sha = shaOf(png);
+    QVERIFY(parseHostImage(imageReply(png, sha), sha, out));
+    QCOMPARE(out, png);
+
+    // Hash in the reply or in the list does not match the bytes.
+    QVERIFY(!parseHostImage(imageReply(png, QString(64, QLatin1Char('0'))), QString(64, QLatin1Char('0')), out));
+    QVERIFY(out.isEmpty());
+    QVERIFY(!parseHostImage(imageReply(png, sha), QString(64, QLatin1Char('1')), out));
+    QVERIFY(!parseHostImage(imageReply(png, QString(64, QLatin1Char('1'))), sha, out));
+
+    // Not a PNG type, or not PNG data.
+    QVERIFY(!parseHostImage(imageReply(png, sha, QStringLiteral("image/jpeg")), sha, out));
+    const QByteArray text("not an image");
+    QVERIFY(!parseHostImage(imageReply(text, shaOf(text)), shaOf(text), out));
+
+    // Dimensions out of range.
+    const QByteArray big = pngBytes(300, 300);
+    QVERIFY(!parseHostImage(imageReply(big, shaOf(big)), shaOf(big), out));
+    const QByteArray tiny = pngBytes(8, 8);
+    QVERIFY(!parseHostImage(imageReply(tiny, shaOf(tiny)), shaOf(tiny), out));
+    const QByteArray edge = pngBytes(256, 16);
+    QVERIFY(parseHostImage(imageReply(edge, shaOf(edge)), shaOf(edge), out));
+
+    // Too many bytes (decoded size above 128 KiB).
+    QByteArray huge = png;
+    huge.append(QByteArray(MaximumHostImageBytes, '\0'));
+    QVERIFY(!parseHostImage(imageReply(huge, shaOf(huge)), shaOf(huge), out));
+
+    // Malformed base64 / missing members.
+    QVERIFY(!parseHostImage(QByteArray(R"({"type":"image/png","sha256":")") + sha.toLatin1() +
+                            R"(","data":"***"})", sha, out));
+    QVERIFY(!parseHostImage(R"({"type":"image/png"})", sha, out));
+    QVERIFY(!parseHostImage("[]", sha, out));
 }
 
 QTEST_APPLESS_MAIN(TestPlankBroker)
