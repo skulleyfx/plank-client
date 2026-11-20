@@ -50,7 +50,7 @@ CenteredGridView {
         signingInDialog.message = message
     }
 
-    function authenticationComplete(error)
+    function authenticationComplete(error, rejection)
     {
         // The list can be reset while the host works (a Duo wait takes a
         // minute): find the workstation again by identity, not by row.
@@ -58,19 +58,17 @@ CenteredGridView {
         signingInDialog.close()
         loginDialog.close()
         if (error !== undefined) {
-            // Wrong credentials (host answered 401): ask again for the same
-            // workstation (same lease), username kept, until the user cancels.
-            // A retired remote connection, or one that is gone, is not retried.
-            if (pcIndex >= 0 && error.indexOf("(Error 401)") >= 0 &&
-                    error.indexOf("The remote connection has ended") < 0) {
-                var detail = error.replace(/ \(Error 401\)$/, "")
-                loginDialog.errorText = detail.indexOf("Operating-system authentication failed") === 0 ?
-                            qsTr("Wrong username or password. Try again.") : detail
+            // Only a plain PAM wrong-password denial asks again, for the same
+            // workstation (same lease) with the username kept, until Cancel.
+            // TLS/pin failures, a retired remote connection and everything
+            // after the password check use the normal error dialog.
+            if (rejection === 1 && pcIndex >= 0) {
+                loginDialog.errorText = qsTr("Wrong username or password. Try again.")
                 loginDialog.retryUsername = loginDialog.typedUsername
                 loginDialog.open()
                 return
             }
-            errorDialog.text = error
+            errorDialog.text = rejection === 2 ? qsTr("Sign-in was refused: %1").arg(error) : error
             errorDialog.open()
         } else if (pcIndex < 0) {
             errorDialog.text = qsTr("The workstation is no longer available.")
@@ -144,6 +142,8 @@ CenteredGridView {
                 else {
                     loginDialog.pcIndex = pcIndex
                     loginDialog.pcKey = computerModel.computerKey(pcIndex)
+                    loginDialog.errorText = ""
+                    loginDialog.retryUsername = ""
                     loginDialog.open()
                 }
             }
@@ -172,6 +172,13 @@ CenteredGridView {
             if (error !== undefined) {
                 errorDialog.text = error
                 errorDialog.open()
+            }
+        })
+        // A list reset can retire the workstation the sign-in dialog is for
+        // (lease ended, bookmark removed): close it instead of leaving it stale.
+        model.modelReset.connect(function() {
+            if (loginDialog.visible && model.indexOfComputerKey(loginDialog.pcKey) < 0) {
+                loginDialog.close()
             }
         })
         model.ndiSwitchCompleted.connect(function(error) {
@@ -408,6 +415,8 @@ CenteredGridView {
                 else {
                     loginDialog.pcIndex = index
                     loginDialog.pcKey = computerModel.computerKey(index)
+                    loginDialog.errorText = ""
+                    loginDialog.retryUsername = ""
                     loginDialog.open()
                 }
             } else if (!model.online) {

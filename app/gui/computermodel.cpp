@@ -428,7 +428,7 @@ void ComputerModel::authenticateComputer(int computerIndex, QString username,
 {
     if (computerIndex < 0 || computerIndex >= computerCount()) {
         password.fill(QChar('\0'));
-        emit authenticationCompleted(tr("The workstation is no longer available."));
+        emit authenticationCompleted(tr("The workstation is no longer available."), 0);
         return;
     }
     m_ComputerManager->authenticateHost(computerAt(computerIndex),
@@ -547,9 +547,9 @@ QString ComputerModel::lastUsername(int computerIndex)
     return m_ComputerManager->lastPlankUsername(computerAt(computerIndex));
 }
 
-void ComputerModel::handleAuthenticationCompleted(NvComputer*, QString error)
+void ComputerModel::handleAuthenticationCompleted(NvComputer*, QString error, int rejection)
 {
-    emit authenticationCompleted(error.isEmpty() ? QVariant() : error);
+    emit authenticationCompleted(error.isEmpty() ? QVariant() : error, rejection);
 }
 
 void ComputerModel::handleComputerStateChanged(NvComputer* computer)

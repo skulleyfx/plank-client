@@ -739,7 +739,7 @@ public:
     }
 
 signals:
-    void authenticationCompleted(NvComputer* computer, QString error);
+    void authenticationCompleted(NvComputer* computer, QString error, int rejection);
 
     void authenticationProgress(NvComputer* computer, QString message);
 
@@ -824,15 +824,22 @@ private:
             }
             m_ComputerManager->clientSideAttributeUpdated(m_Computer);
             m_ComputerManager->rememberPlankUsername(m_Computer, m_Username);
-            emit authenticationCompleted(m_Computer, nullptr);
+            emit authenticationCompleted(m_Computer, nullptr, 0);
+        } catch (const PlankCredentialsRejectedException& error) {
+            m_Password.fill(QChar('\0'));
+            m_Password.clear();
+            // rejection: 1 = plain wrong password, 2 = refused with a host message
+            emit authenticationCompleted(m_Computer,
+                                         error.hostMessage().isEmpty() ? error.toQString() : error.hostMessage(),
+                                         error.hostMessage().isEmpty() ? 1 : 2);
         } catch (const GfeHttpResponseException& error) {
             m_Password.fill(QChar('\0'));
             m_Password.clear();
-            emit authenticationCompleted(m_Computer, error.toQString());
+            emit authenticationCompleted(m_Computer, error.toQString(), 0);
         } catch (const QtNetworkReplyException& error) {
             m_Password.fill(QChar('\0'));
             m_Password.clear();
-            emit authenticationCompleted(m_Computer, error.toQString());
+            emit authenticationCompleted(m_Computer, error.toQString(), 0);
         }
     }
 
@@ -870,7 +877,7 @@ void ComputerManager::authenticateHost(NvComputer* computer, QString username,
             // Preserve the asynchronous completion contract even for local
             // validation errors, so callers can finish opening their wait UI.
             QMetaObject::invokeMethod(this, [this, computer, error]() {
-                emit authenticationCompleted(computer, error);
+                emit authenticationCompleted(computer, error, 0);
             }, Qt::QueuedConnection);
             return;
         }
@@ -884,31 +891,46 @@ void ComputerManager::authenticateHost(NvComputer* computer, QString username,
 // Saved bookmarks are keyed by uuid. A transient broker bookmark is recreated
 // per lease and its leased relay port is reused by other workstations, so it
 // is keyed by the broker host id instead, never by its uuid.
-static QString plankUsernameKey(NvComputer* computer, bool* leased = nullptr, bool* retired = nullptr)
+struct PlankUsernameKeys
 {
+    QString key;        // where the name is written and first read
+    QString legacyKey;  // older location for saved bookmarks, read as fallback
+    bool leased = false;
+    bool retired = false;
+};
+
+static PlankUsernameKeys plankUsernameKeys(NvComputer* computer)
+{
+    PlankUsernameKeys keys;
     QReadLocker lock(&computer->lock);
-    if (leased != nullptr) *leased = computer->brokerLease;
-    if (retired != nullptr) *retired = computer->brokerRetired;
+    keys.leased = computer->brokerLease;
+    keys.retired = computer->brokerRetired;
     if (computer->brokerLease) {
-        if (computer->brokerHostId.isEmpty()) {
-            return QString();
+        if (!computer->brokerHostId.isEmpty() && computer->brokerHostId.size() <= 253) {
+            keys.key = QStringLiteral("plank-last-username/broker/") +
+                    QString::fromLatin1(QUrl::toPercentEncoding(computer->brokerHostId));
         }
-        return QStringLiteral("plank-last-username/broker/") +
-                QString::fromLatin1(QUrl::toPercentEncoding(computer->brokerHostId));
     }
-    return QStringLiteral("plank-last-username/") + computer->uuid;
+    else {
+        keys.key = QStringLiteral("plank-last-username/pc/") +
+                QString::fromLatin1(QUrl::toPercentEncoding(computer->uuid));
+        keys.legacyKey = QStringLiteral("plank-last-username/") + computer->uuid;
+    }
+    return keys;
 }
 
 QString ComputerManager::lastPlankUsername(NvComputer* computer)
 {
-    bool leased = false;
-    const QString key = plankUsernameKey(computer, &leased);
+    const PlankUsernameKeys keys = plankUsernameKeys(computer);
     QSettings settings;
     QString username;
-    if (!key.isEmpty()) {
-        username = settings.value(key).toString();
+    if (!keys.key.isEmpty()) {
+        username = settings.value(keys.key).toString();
     }
-    if (username.isEmpty() && leased) {
+    if (username.isEmpty() && !keys.legacyKey.isEmpty()) {
+        username = settings.value(keys.legacyKey).toString();
+    }
+    if (username.isEmpty() && keys.leased) {
         // Nothing stored for this workstation yet: offer the broker sign-in name.
         username = settings.value(QStringLiteral("broker/last-username")).toString();
     }
@@ -917,13 +939,12 @@ QString ComputerManager::lastPlankUsername(NvComputer* computer)
 
 void ComputerManager::rememberPlankUsername(NvComputer* computer, const QString& username)
 {
-    bool retired = false;
-    const QString key = plankUsernameKey(computer, nullptr, &retired);
-    if (key.isEmpty() || retired) {
+    const PlankUsernameKeys keys = plankUsernameKeys(computer);
+    if (keys.key.isEmpty() || keys.retired) {
         return;
     }
     QSettings settings;
-    settings.setValue(key, username);
+    settings.setValue(keys.key, username);
 }
 
 bool ComputerManager::rememberPlankReconnectCredentials(

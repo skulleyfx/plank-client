@@ -28,10 +28,9 @@ ApplicationWindow {
     Material.primary: theme.chrome
     Material.accent: theme.accent
 
-    // Last top-level page used ("pc" or "broker"); read once at startup,
-    // before the initial page can overwrite it.
+    // Last top-level page the user chose ("pc" or "broker"); recorded only on
+    // explicit navigation (Remote access button, leaving it with back).
     property string startPage: BrokerController.lastPage()
-    property bool pageTrackingReady: false
 
     Component.onCompleted: {
         // The PLANK launcher is always a normal desktop window.
@@ -44,7 +43,6 @@ ApplicationWindow {
                 BrokerController.configured) {
             navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
         }
-        pageTrackingReady = true
 
         // Display any modal dialogs for configuration warnings
         if (SystemProperties.isWow64) {
@@ -82,20 +80,18 @@ ApplicationWindow {
         stackView.pop()
     }
 
+    // The user leaving Remote access (back button / Escape) returns to the PC
+    // list and that is remembered; programmatic pops (lease flow) use goBack().
+    function userGoBack() {
+        if (qmltypeof(stackView.currentItem, "BrokerView")) {
+            BrokerController.setLastPage("pc")
+        }
+        goBack()
+    }
+
     StackView {
         id: stackView
         initialItem: initialView
-        onCurrentItemChanged: {
-            if (!window.pageTrackingReady) {
-                return
-            }
-            if (qmltypeof(currentItem, "PcView")) {
-                BrokerController.setLastPage("pc")
-            }
-            else if (qmltypeof(currentItem, "BrokerView")) {
-                BrokerController.setLastPage("broker")
-            }
-        }
         anchors.fill: parent
         focus: true
 
@@ -108,7 +104,7 @@ ApplicationWindow {
 
         Keys.onEscapePressed: {
             if (depth > 1) {
-                goBack()
+                userGoBack()
             }
             else {
                 quitConfirmationDialog.open()
@@ -117,7 +113,7 @@ ApplicationWindow {
 
         Keys.onBackPressed: {
             if (depth > 1) {
-                goBack()
+                userGoBack()
             }
             else {
                 quitConfirmationDialog.open()
@@ -256,7 +252,7 @@ ApplicationWindow {
 
                 iconSource: "qrc:/res/arrow_left.svg"
 
-                onClicked: goBack()
+                onClicked: userGoBack()
 
                 Keys.onDownPressed: {
                     stackView.currentItem.forceActiveFocus(Qt.TabFocus)
@@ -326,7 +322,10 @@ ApplicationWindow {
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Remote access")
 
-                onClicked: navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+                onClicked: {
+                    BrokerController.setLastPage("broker")
+                    navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+                }
 
                 Keys.onDownPressed: {
                     stackView.currentItem.forceActiveFocus(Qt.TabFocus)

@@ -108,7 +108,8 @@ public:
                                           const QVariantList& profileBitratesKbps);
 
 signals:
-    void authenticationCompleted(QVariant error);
+    // rejection: 0 = not a credential refusal, 1 = wrong password, 2 = refused with a host message
+    void authenticationCompleted(QVariant error, int rejection);
 
     void authenticationProgress(QString message);
 
@@ -129,7 +130,7 @@ private:
 private slots:
     void handleComputerStateChanged(NvComputer* computer);
 
-    void handleAuthenticationCompleted(NvComputer* computer, QString error);
+    void handleAuthenticationCompleted(NvComputer* computer, QString error, int rejection);
 
 private:
     QVector<NvComputer*> m_Computers;

@@ -66,6 +66,26 @@ private:
     QByteArray m_StatusMessage;
 };
 
+// The host's PAM conversation ended in "denied": the credentials (or the
+// second factor) were refused. Distinct from every other 401 so the UI only
+// offers a password retry for this case. hostMessage() is empty for a plain
+// wrong-password denial.
+class PlankCredentialsRejectedException : public GfeHttpResponseException
+{
+public:
+    explicit PlankCredentialsRejectedException(QString hostMessage) :
+        GfeHttpResponseException(401, hostMessage.isEmpty() ?
+                                     QString("Operating-system authentication failed") : hostMessage),
+        m_HostMessage(std::move(hostMessage))
+    {
+    }
+
+    const QString& hostMessage() const { return m_HostMessage; }
+
+private:
+    QString m_HostMessage;
+};
+
 class QtNetworkReplyException : public std::exception
 {
 public:

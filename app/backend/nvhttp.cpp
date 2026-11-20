@@ -738,10 +738,7 @@ QString NvHTTP::authenticate(QString username, QString password, bool* greeterCo
             return m_SessionToken;
         }
         if (state == "denied") {
-            if (!lastMessage.isEmpty()) {
-                throw GfeHttpResponseException(401, lastMessage);
-            }
-            throw GfeHttpResponseException(401, "Operating-system authentication failed");
+            throw PlankCredentialsRejectedException(lastMessage);
         }
         if (state == "busy") {
             throw GfeHttpResponseException(503, "Host authentication is busy. Please try again shortly.");

@@ -156,7 +156,12 @@ Item {
                         id: usernameField
                         Layout.fillWidth: true
                         inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                        Component.onCompleted: text = BrokerController.lastUsername()
+                        Component.onCompleted: {
+                            text = BrokerController.lastUsername()
+                            if (text !== "") {
+                                passwordField.forceActiveFocus()
+                            }
+                        }
                         onTextEdited: {
                             var lower = text.toLowerCase()
                             if (lower !== text) {

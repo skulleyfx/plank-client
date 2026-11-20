@@ -294,7 +294,7 @@ signals:
                                   QStringList captureSources);
     void computerStateChanged(NvComputer* computer);
 
-    void authenticationCompleted(NvComputer* computer, QString error);
+    void authenticationCompleted(NvComputer* computer, QString error, int rejection);
 
     void authenticationProgress(NvComputer* computer, QString message);
 
