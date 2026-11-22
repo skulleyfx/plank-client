@@ -159,6 +159,7 @@ private slots:
                 QtObject {
                     id: computerModel
                     function rememberedUsername(index) { return savedUsername }
+                    function indexOfComputerKey(key) { return 0 }
                     function authenticateComputer(index, username, password) {
                         submittedUsername = username
                         attempts++
