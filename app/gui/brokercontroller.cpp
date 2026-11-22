@@ -642,6 +642,7 @@ void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
         entry.insert(QStringLiteral("connectable"), host.connectable);
         entry.insert(QStringLiteral("reason"), host.reason);
         entry.insert(QStringLiteral("state"), state);
+        entry.insert(QStringLiteral("specs"), host.specs);
         entry.insert(QStringLiteral("imageSha"), host.imageSha256);
         if (!host.imageSha256.isEmpty()) {
             // A ready picture whose file was pruned or removed is not ready.

@@ -455,6 +455,8 @@ struct Host {
     // Optional picture hash (64 lower-case hex); empty when the broker sends
     // none or sends something invalid.
     QString imageSha256;
+    // Optional hardware label from the broker ("specs"); empty when none.
+    QString specs;
 };
 
 inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
@@ -479,12 +481,14 @@ inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
         const QJsonValue connectedUsers = entry.value(QStringLiteral("connected_users"));
         const QJsonValue connectable = entry.value(QStringLiteral("connectable"));
         const QJsonValue reason = entry.value(QStringLiteral("reason"));
+        const QJsonValue specs = entry.value(QStringLiteral("specs"));
         if (!isHostId(host.id) || !online.isBool() || !connectable.isBool() ||
                 !(busy.isBool() || busy.isNull() || busy.isUndefined()) ||
                 !(name.isString() || name.isUndefined() || name.isNull()) ||
                 !(inUseBy.isString() || inUseBy.isNull() || inUseBy.isUndefined()) ||
                 !(connectedUsers.isArray() || connectedUsers.isUndefined()) ||
-                !(reason.isString() || reason.isNull() || reason.isUndefined())) {
+                !(reason.isString() || reason.isNull() || reason.isUndefined()) ||
+                !(specs.isString() || specs.isNull() || specs.isUndefined())) {
             return false;
         }
         host.name = name.toString();
@@ -499,13 +503,14 @@ inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
         }
         host.connectable = connectable.toBool();
         host.reason = reason.toString();
+        host.specs = specs.toString().trimmed();
         // An invalid image hash is ignored; it never fails the host list.
         const QJsonValue imageSha = entry.value(QStringLiteral("image_sha256"));
         if (imageSha.isString() && isCanonicalSha256Hex(imageSha.toString())) {
             host.imageSha256 = imageSha.toString();
         }
         if (!isDisplayText(host.name, 253) || !isDisplayText(host.inUseBy, 255) ||
-                !isDisplayText(host.reason, 200)) {
+                !isDisplayText(host.reason, 200) || !isDisplayText(host.specs, 200)) {
             return false;
         }
         parsed.append(host);

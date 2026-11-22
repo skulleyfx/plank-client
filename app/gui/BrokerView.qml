@@ -816,7 +816,7 @@ Item {
             cellWidth: Math.floor(width / columns)
             // picture is square and fills the tile width; ~102 px below for
             // the name, the "in use" line and the status line
-            cellHeight: cellWidth + 102
+            cellHeight: cellWidth + 124   // picture + name + specs + who + status rows
 
             model: BrokerController.signedIn ? brokerView.viewItems : []
 
@@ -895,6 +895,21 @@ Item {
                 readonly property string inUseLine: isFolder
                     ? (modelData.inUseCount > 0 ? qsTr("%1 in use").arg(modelData.inUseCount) : "")
                     : brokerView.inUseText(hostData)
+                readonly property string specsLine: (!isFolder && hostData && hostData.specs) ? String(hostData.specs) : ""
+                readonly property string tipText: {
+                    if (isFolder) {
+                        return ""
+                    }
+                    var parts = []
+                    if (specsLine !== "") {
+                        parts.push(specsLine)
+                    }
+                    var use = brokerView.inUseTooltip(hostData)
+                    if (use !== "") {
+                        parts.push(use)
+                    }
+                    return parts.join("\n")
+                }
                 readonly property bool isSource: brokerView.dragActive && brokerView.dragSourceIndex === index
                 readonly property bool isDropTarget: brokerView.dragActive && brokerView.dropIndex === index &&
                                                      (brokerView.dropMode === "folder-new" || brokerView.dropMode === "folder-add")
@@ -979,6 +994,17 @@ Item {
                             font.bold: true
                             elide: Label.ElideRight
                         }
+                        // Hardware label (workstations only); the line is reserved
+                        // even when empty so tile heights stay the same
+                        BrandLabel {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 18
+                            visible: !tile.isFolder
+                            text: tile.specsLine !== "" ? tile.specsLine : "\u00A0"
+                            color: brand.mutedText
+                            elide: Label.ElideRight
+                            maximumLineCount: 1
+                        }
                         // Who is on the workstation; fixed height so tiles stay aligned
                         BrandLabel {
                             Layout.fillWidth: true
@@ -1026,9 +1052,9 @@ Item {
                         property real pressY: 0
 
                         ToolTip.visible: containsMouse && !dragging && !brokerView.dragActive && !tile.isFolder &&
-                                         brokerView.inUseTooltip(tile.hostData) !== ""
+                                         tile.tipText !== ""
                         ToolTip.delay: 500
-                        ToolTip.text: tile.isFolder ? "" : brokerView.inUseTooltip(tile.hostData)
+                        ToolTip.text: tile.tipText
 
                         onPressed: function(mouse) {
                             moved = false

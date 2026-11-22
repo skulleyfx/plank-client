@@ -116,6 +116,7 @@ private slots:
     void passwordResponses();
     void extraPromptIsUnsupported();
     void hostsParsing();
+    void hostsSpecs();
     void hostsRejectsBadEntry();
     void leaseAdmissionNone();
     void leaseWithTokenFlagged();
@@ -326,6 +327,28 @@ void TestPlankBroker::hostsParsing()
     QCOMPARE(hosts.at(1).inUseBy, QStringLiteral("bob"));
     QCOMPARE(hosts.at(1).reason, QStringLiteral("offline"));
     QVERIFY(parseHosts(R"({"hosts":[]})", hosts));
+    QVERIFY(hosts.isEmpty());
+}
+
+void TestPlankBroker::hostsSpecs()
+{
+    QVector<Host> hosts;
+    const QByteArray body = R"({"hosts":[
+        {"id":"ws1.example.org","online":true,"connectable":true,"specs":"  Ryzen 9 7950X | 128 GB  "},
+        {"id":"ws2.example.org","online":true,"connectable":true,"specs":null},
+        {"id":"ws3.example.org","online":true,"connectable":true}]})";
+    QVERIFY(parseHosts(body, hosts));
+    QCOMPARE(hosts.size(), 3);
+    QCOMPARE(hosts.at(0).specs, QStringLiteral("Ryzen 9 7950X | 128 GB"));
+    QVERIFY(hosts.at(1).specs.isEmpty());
+    QVERIFY(hosts.at(2).specs.isEmpty());
+    // Wrong types, control characters and over-long labels refuse the list.
+    QVERIFY(!parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":5}]})", hosts));
+    QVERIFY(!parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":["x"]}]})", hosts));
+    QVERIFY(!parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":"a\u0007b"}]})", hosts));
+    const QByteArray longBody = QByteArray(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":")") +
+                                QByteArray(201, 'x') + R"("}]})";
+    QVERIFY(!parseHosts(longBody, hosts));
     QVERIFY(hosts.isEmpty());
 }
 
