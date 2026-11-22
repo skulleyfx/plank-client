@@ -27,6 +27,11 @@ public:
 
     static QString defaultConfigPath();
 
+    // Where the [broker] section is read from: the same file as everything
+    // else on Linux and macOS. (The Windows line reads the machine-wide
+    // %ProgramData%\PLANK\client.conf instead; this line has no Windows build.)
+    static QString defaultBrokerConfigPath();
+
     bool managedBoolean(const QString& key, bool* value) const;
     bool rememberUsername() const;
     quint16 networkPort() const;
@@ -34,6 +39,13 @@ public:
     quint16 relayWakePort() const;
     InternetCheck internetCheck() const;
     Metrics metrics() const;
+
+    // Admin-set broker ("Remote access") settings, [broker] in client.conf:
+    //   address = broker.example.org:29000
+    //   pins    = <sha256 SPKI hex>[, <sha256 SPKI hex>...]
+    // Raw strings; empty when not set. The caller validates them.
+    QString brokerAddress() const;
+    QStringList brokerPins() const;
 
     static constexpr quint16 BuiltInNetworkPort = 28989;
     static constexpr quint16 BuiltInRelayWakePort = 28988;

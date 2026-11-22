@@ -24,6 +24,9 @@ private slots:
     void rememberUsernameDefaultsOff();
     void rememberUsernameOptIn_data();
     void rememberUsernameOptIn();
+    void brokerSettingsAreEmptyByDefault();
+    void brokerSettingsAreRead();
+    void brokerPolicyPathIsTheClientPolicy();
     void metricsDefaultsAndValidation();
 };
 
@@ -255,6 +258,36 @@ void TestPlankClientPolicy::rememberUsernameOptIn()
     settings.remove(QStringLiteral("authentication/remember_username"));
     settings.sync();
     QVERIFY(!policy.rememberUsername());
+}
+
+void TestPlankClientPolicy::brokerSettingsAreEmptyByDefault()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const PlankClientPolicy policy(directory.filePath(QStringLiteral("client.conf")));
+    QVERIFY(policy.brokerAddress().isEmpty());
+    QVERIFY(policy.brokerPins().isEmpty());
+}
+
+void TestPlankClientPolicy::brokerSettingsAreRead()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("client.conf"));
+    {
+        QSettings settings(path, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("broker/address"), QStringLiteral(" broker.example.org:29000 "));
+        settings.setValue(QStringLiteral("broker/pins"),
+                          QStringList { QStringLiteral("aa"), QStringLiteral("bb") });
+    }
+    const PlankClientPolicy policy(path);
+    QCOMPARE(policy.brokerAddress(), QStringLiteral("broker.example.org:29000"));
+    QCOMPARE(policy.brokerPins(), (QStringList { QStringLiteral("aa"), QStringLiteral("bb") }));
+}
+
+void TestPlankClientPolicy::brokerPolicyPathIsTheClientPolicy()
+{
+    QCOMPARE(PlankClientPolicy::defaultBrokerConfigPath(), PlankClientPolicy::defaultConfigPath());
 }
 
 QTEST_APPLESS_MAIN(TestPlankClientPolicy)
