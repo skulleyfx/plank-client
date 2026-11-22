@@ -2,15 +2,14 @@
 
 #include <QStandardPaths>
 
-#ifdef Q_OS_WIN
 #include <windows.h>
 #include <wincrypt.h>
 #include <dpapi.h>
-#endif
+
+// Windows implementation (DPAPI-sealed files). Built only on win32; see
+// brokersessionstore.h.
 
 namespace BrokerSessionStore {
-
-#ifdef Q_OS_WIN
 
 namespace {
 
@@ -75,15 +74,5 @@ bool load(const QString& address, const QStringList& pins, Saved& saved)
 
 void clear(const QString& address) { clearIn(directory(), address); }
 void clearAllExcept(const QString& keepAddress) { clearOthersIn(directory(), keepAddress); }
-
-#else
-
-bool isAvailable() { return false; }
-bool save(const QString&, const QStringList&, const Saved&) { return false; }
-bool load(const QString&, const QStringList&, Saved& saved) { saved = Saved(); return false; }
-void clear(const QString&) {}
-void clearAllExcept(const QString&) {}
-
-#endif
 
 }

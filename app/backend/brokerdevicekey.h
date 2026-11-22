@@ -3,37 +3,47 @@
 #include "plankbrokerclient.h"
 
 #include <QString>
+#include <utility>
 
 // Per-user, non-exportable device key for device-bound broker sessions
 // (section 14.2). Ported from the Fernweh client (Finn Jaeger, GPLv3):
 // app/backend/brokerdevicekey.{h,cpp}.
 //
-// Windows: an ECDSA P-256 key in CNG, in the TPM (Microsoft Platform Crypto
-// Provider) when available, else the Microsoft Software Key Storage Provider,
-// persisted under the signed-in user (not machine scope), export policy 0
-// (private part cannot be exported), signing usage, named per broker
-// authority and generation (a key with bad properties is replaced under a
-// new generation name). Only the public SPKI and request signatures leave
-// this class. Other platforms have no key: sign-in is unbound.
+// One ECDSA P-256 key per broker authority (host:port) and generation; a key
+// that turns out unusable is replaced under a new generation. Only the public
+// SPKI and request signatures (ASN.1 DER) leave this class.
+//
+// Implementations (exactly one is built):
+// - brokerdevicekey_win.cpp: CNG, in the TPM (Microsoft Platform Crypto
+//   Provider) when available, else the Microsoft Software Key Storage
+//   Provider; persisted under the signed-in user (not machine scope), export
+//   policy 0, signing usage.
+// - brokerdevicekey_mac.mm: a permanent key in the user's login (file-based)
+//   keychain, never with a keychain UI prompt.
+// - brokerdevicekey_other.cpp: no key. publicKey() is empty and sign() is
+//   NoKey, so sign-in is unbound (an in-memory session).
 namespace BrokerDeviceKey {
 
-class WindowsKey
+class DeviceKey
 {
 public:
-    explicit WindowsKey(QString authority) : m_Authority(std::move(authority)) {}
+    explicit DeviceKey(QString authority) : m_Authority(std::move(authority)) {}
     // Base64 SPKI; creates the key on first use. Empty when unavailable.
     QString publicKey() const;
-    // Never creates a key: a missing key is NoKey.
+    // Never creates a key: a missing (or unusable) key is NoKey.
     PlankBrokerClient::DeviceSignature sign(const QByteArray& message) const;
+    // The platform's name for the key of this authority and generation (CNG
+    // key name, keychain application tag); empty where there is no key.
     static QString keyName(const QString& authority, int generation = 1);
 
 private:
     QString m_Authority;
 };
 
-// Fills the device hooks of config for host:port (Windows only; elsewhere
-// config is left unbound). deviceSigner is installed only when
-// withSigner is true (a bound session), publicKey hook always on Windows.
+// Fills the device hooks of config for host:port where the platform has a
+// device key (Windows, macOS); elsewhere config is left unbound.
+// deviceSigner is installed only when withSigner is true (a bound session);
+// the publicKey hook always where supported.
 void applyDeviceHooks(PlankBrokerClient::Config& config, bool withSigner);
 
 }

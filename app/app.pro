@@ -268,8 +268,6 @@ SOURCES += \
     backend/computermanager.cpp \
     backend/relaywakeclient.cpp \
     backend/plankbrokerclient.cpp \
-    backend/brokerdevicekey.cpp \
-    backend/brokersessionstore.cpp \
     gui/brokercontroller.cpp \
     gui/brokerlayout.cpp \
     cli/commandlineparser.cpp \
@@ -343,6 +341,26 @@ HEADERS += \
     path.h \
     streaming/video/overlaymanager.h \
     backend/systemproperties.h
+
+# Broker device key and session store: one implementation per platform
+# (brokerdevicekey.h / brokersessionstore.h). Elsewhere (Linux) sessions are
+# unbound and never persisted.
+win32 {
+    SOURCES += \
+        backend/brokerdevicekey_win.cpp \
+        backend/brokersessionstore_win.cpp
+} else:macx {
+    # Objective-C++ (.mm) in SOURCES, like the VideoToolbox renderers.
+    SOURCES += \
+        backend/brokerdevicekey_mac.mm \
+        backend/brokersessionstore_mac.mm
+    HEADERS += backend/brokerkeychain_mac.h
+    LIBS += -framework Security -framework CoreFoundation
+} else {
+    SOURCES += \
+        backend/brokerdevicekey_other.cpp \
+        backend/brokersessionstore_other.cpp
+}
 
 SOURCES += streaming/input/pen.cpp
 HEADERS += streaming/input/pentilt.h
