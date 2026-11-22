@@ -543,6 +543,13 @@ ApplicationWindow {
                         mode, currentVideoProfile())
         }
 
+        // Auto (recommended) is on for every setting; an explicit choice
+        // below unticks it for that setting only.
+        function autoMaskValue() {
+            return (addAutoCapture.checked ? 1 : 0) | (addAutoProfile.checked ? 2 : 0) |
+                   (addAutoResolution.checked ? 4 : 0) | (addAutoBitrate.checked ? 8 : 0)
+        }
+
         function ensureVirtualModesCompatible() {
             if (addCaptureSource.captureSource === 2) return
             var fallback = -1
@@ -586,6 +593,10 @@ ApplicationWindow {
             addVirtualMode1.currentIndex = 4
             addVirtualMode2.currentIndex = 1
             addScalingChoice.currentIndex = 1
+            addAutoCapture.checked = true
+            addAutoProfile.checked = true
+            addAutoResolution.checked = true
+            addAutoBitrate.checked = true
             addCaptureSource.selectCaptureSource(0)
             addEncodingProfile.selectVideoProfile(
                         StreamingPreferences.PLANK_PROFILE_NVENC_HEVC_8BIT_420)
@@ -603,7 +614,8 @@ ApplicationWindow {
                                                    addEncodingProfile.model.get(
                                                        addEncodingProfile.currentIndex).val,
                                                    addCaptureSource.captureSource,
-                                                   profileBitratesKbps)
+                                                   profileBitratesKbps,
+                                                   autoMaskValue())
             }
         }
 
@@ -661,9 +673,16 @@ ApplicationWindow {
                 font.bold: true
             }
 
+            PlankCheckBox {
+                id: addAutoCapture
+                checked: true
+                text: qsTr("Auto (recommended)")
+            }
+
             PlankCaptureSourceBox {
                 id: addCaptureSource
                 Layout.fillWidth: true
+                enabled: !addAutoCapture.checked
                 hostAddress: addressText.text
                 probingEnabled: addPcDialog.visible
                 onCaptureSourceChanged: {
@@ -685,9 +704,16 @@ ApplicationWindow {
                 font.bold: true
             }
 
+            PlankCheckBox {
+                id: addAutoProfile
+                checked: true
+                text: qsTr("Auto (recommended)")
+            }
+
             PlankEncodingProfileBox {
                 id: addEncodingProfile
                 Layout.fillWidth: true
+                enabled: !addAutoProfile.checked
                 captureSource: addCaptureSource.captureSource
                 supportedModes: addCaptureSource.hostEncodingModes
                 onActivated: {
@@ -710,9 +736,16 @@ ApplicationWindow {
                 font.bold: true
             }
 
+            PlankCheckBox {
+                id: addAutoBitrate
+                checked: true
+                text: qsTr("Auto (recommended)")
+            }
+
             Slider {
                 id: addBitrateSlider
                 Layout.fillWidth: true
+                enabled: !addAutoBitrate.checked
                 from: StreamingPreferences.plankBitrateMinimumKbps()
                 to: StreamingPreferences.plankBitrateMaximumKbps()
                 stepSize: StreamingPreferences.plankBitrateStepKbps()
@@ -749,10 +782,18 @@ ApplicationWindow {
                 opacity: (addCaptureSource.captureSource === 2 ? addHostLayout.currentIndex === 1 : addHostLayout.currentIndex >= 2) ? 1.0 : 0.5
             }
 
+            PlankCheckBox {
+                id: addAutoResolution
+                visible: addCaptureSource.captureSource !== 2
+                checked: true
+                text: qsTr("Auto (recommended, fits this PC's screen)")
+            }
+
             PlankComboBox {
                 id: addVirtualMode1
                 Layout.fillWidth: true
-                enabled: (addCaptureSource.captureSource === 2 ? addHostLayout.currentIndex === 1 : addHostLayout.currentIndex >= 2)
+                enabled: !(addAutoResolution.checked && addCaptureSource.captureSource !== 2) &&
+                         (addCaptureSource.captureSource === 2 ? addHostLayout.currentIndex === 1 : addHostLayout.currentIndex >= 2)
                 currentIndex: 4
                 model: addPcDialog.virtualModeChoices
                 delegate: ItemDelegate {

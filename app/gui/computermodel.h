@@ -101,6 +101,9 @@ public:
 
     // Bits of NvComputer::PlankAutoFlag: 1 capture source, 2 encoding profile,
     // 4 resolution, 8 bitrate. Settings on Auto follow the host and this PC.
+    // Bookmark uuid (key of the stored Auto result); empty for a broker lease.
+    Q_INVOKABLE QString computerUuid(int computerIndex) const;
+
     Q_INVOKABLE int plankAutoMask(int computerIndex) const;
 
     Q_INVOKABLE void setPlankAutoMask(int computerIndex, int mask);

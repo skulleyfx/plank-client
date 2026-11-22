@@ -382,6 +382,9 @@ CenteredGridView {
                                 computerModel.plankProfileBitratesKbps(index)
                         editBookmarkDialog.originalAutoMask = computerModel.plankAutoMask(index)
                         editBookmarkDialog.autoSummaryText = computerModel.plankAutoSummary(index)
+                        editBookmarkDialog.pcUuid = computerModel.computerUuid(index)
+                        editBookmarkDialog.lastResultText =
+                                ComputerManager.autoResultSummary("pc", editBookmarkDialog.pcUuid)
                         editBookmarkDialog.open()
                     }
                 }
@@ -624,6 +627,8 @@ CenteredGridView {
         property var supportedEncodingModes: []
         property int originalAutoMask: 0
         property string autoSummaryText: ""
+        property string pcUuid: ""
+        property string lastResultText: ""
         property var originalProfileBitratesKbps: []
         property var profileBitratesKbps: []
         title: qsTr("Edit workstation bookmark")
@@ -778,6 +783,14 @@ CenteredGridView {
                 text: qsTr("Auto chooses: %1").arg(editBookmarkDialog.autoSummaryText)
                 wrapMode: Text.Wrap
                 font.bold: true
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: editBookmarkDialog.lastResultText !== ""
+                text: qsTr("Last working result: %1").arg(editBookmarkDialog.lastResultText)
+                wrapMode: Text.Wrap
+                opacity: 0.72
             }
 
             Label {
@@ -949,6 +962,18 @@ CenteredGridView {
                 text: qsTr("Native preserves one host pixel per streamed pixel. Scaled-Span fits the complete host desktop into the client resolution.")
                 wrapMode: Text.Wrap
                 opacity: 0.72
+            }
+
+            Button {
+                text: qsTr("Optimise for this PC")
+                Layout.topMargin: 8
+                ToolTip.visible: hovered
+                ToolTip.delay: 600
+                ToolTip.text: qsTr("Forgets the remembered result. The next connect picks the best working combination again and remembers it.")
+                onClicked: {
+                    ComputerManager.resetAutoResult("pc", editBookmarkDialog.pcUuid)
+                    editBookmarkDialog.lastResultText = ""
+                }
             }
 
             Button {

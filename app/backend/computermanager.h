@@ -235,7 +235,8 @@ public:
                                         int scaling = 1,
                                         int videoProfile = StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444,
                                         int captureSource = 0,
-                                        QVariantList profileBitratesKbps = QVariantList());
+                                        QVariantList profileBitratesKbps = QVariantList(),
+                                        int autoMask = 15);
 
     // Remote access: a transient bookmark for a leased relay endpoint
     // (endpoint:port). Never persisted, never reused: earlier broker bookmarks
@@ -281,6 +282,19 @@ public:
     // Auto and a further combination exists, switch to it and return true
     // (once per connect).
     bool advanceAutoSettings(NvComputer* computer);
+
+    // A launch with this capture/encoding combination was accepted: remember
+    // it per workstation (per user) so Auto tries it first next time.
+    // Thread-safe (called from the session thread).
+    void rememberWorkingCombination(NvComputer* computer);
+
+    // Optimise for this PC: forget the remembered result so the next connect
+    // evaluates Auto again and stores the new outcome. Broker workstations are
+    // addressed by host id, saved bookmarks by their uuid.
+    Q_INVOKABLE void resetAutoResult(QString kind, QString id);
+
+    // Text of the stored result ("H.264 ... , 2560x1440, 35.0 Mbps"), or empty.
+    Q_INVOKABLE QString autoResultSummary(QString kind, QString id);
 
     // Remote access: drop every transient broker bookmark (sign-out).
     Q_INVOKABLE void removeBrokerHosts();

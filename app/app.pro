@@ -312,6 +312,7 @@ HEADERS += \
     backend/planksharedscreencontrol.h \
     backend/plankndipanel.h \
     backend/computermanager.h \
+    backend/plankautotune.h \
     backend/relaywakeclient.h \
     backend/plankbroker.h \
     backend/plankbrokerclient.h \

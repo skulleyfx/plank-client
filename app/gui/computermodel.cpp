@@ -314,6 +314,16 @@ int ComputerModel::plankVirtualMode2Choice(int computerIndex) const
                 computer->plankVirtualMode2);
 }
 
+QString ComputerModel::computerUuid(int computerIndex) const
+{
+    NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return QString();
+    }
+    QReadLocker lock(&computer->lock);
+    return computer->brokerLease ? QString() : computer->uuid;
+}
+
 int ComputerModel::plankAutoMask(int computerIndex) const
 {
     NvComputer* computer = computerAt(computerIndex);

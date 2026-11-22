@@ -130,6 +130,10 @@ public:
     // Never saved. plankAutoAttempt counts 400-refusal fallbacks this connect.
     QString plankAutoSummary;
     int plankAutoAttempt = 0;
+    // The combination that last worked for this workstation (tried first by
+    // Auto); -1 when there is none. Never saved with the bookmark.
+    int plankAutoPreferredProfile = -1;
+    int plankAutoPreferredCapture = -1;
     ComputerState state;
     AuthorizationState authorizationState;
     NvAddress activeAddress;

@@ -3860,6 +3860,12 @@ bool Session::startConnectionAsync(bool reconnecting,
             }
         }
 
+        // The host took this capture/encoding combination: Auto tries it
+        // first next time.
+        if (m_ComputerManager != nullptr) {
+            m_ComputerManager->rememberWorkingCombination(m_Computer);
+        }
+
         // Record the successful launch immediately. If low-level transport
         // setup fails afterward, the next bounded attempt must resume this
         // app instead of issuing a second launch request.
@@ -3893,8 +3899,9 @@ bool Session::startConnectionAsync(bool reconnecting,
                 QString::fromUtf8(e.getStatusMessage()).startsWith(
                     QStringLiteral("Unsupported PLANK"))) {
             // The host does not take this capture/encoding combination. With
-            // Auto, try the next best one once, as a replacement session (the
-            // refused launch did not consume the host token).
+            // Auto, try the next best one once, as a replacement session. The
+            // replacement signs in again with the reconnect credentials and
+            // gets a fresh host token, so this costs one extra sign-in.
             if (!m_JoinAsViewer && m_ComputerManager != nullptr &&
                     !m_PlankUsername.isEmpty() && !m_PlankPassword.isEmpty() &&
                     m_ComputerManager->advanceAutoSettings(m_Computer)) {

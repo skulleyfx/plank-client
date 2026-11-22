@@ -15,6 +15,7 @@ NavigableDialog {
     property string hostName: ""
     property string settingsSource: "auto"
     property string autoSummary: ""
+    property string lastResult: ""
     property string errorText: ""
     property var virtualModeChoices: ComputerManager.plankVirtualModeChoices()
     property var encodingModes: []
@@ -68,6 +69,7 @@ NavigableDialog {
         var s = ComputerManager.brokerHostSettings(hostId, hostName)
         settingsSource = s.source === undefined ? "auto" : s.source
         autoSummary = s.autoSummary === undefined ? "" : s.autoSummary
+        lastResult = s.lastResult === undefined ? "" : s.lastResult
         encodingModes = s.encodingModes === undefined ? [] : s.encodingModes
         captureBox.hostCaptureSources = s.captureSources === undefined ? [] : s.captureSources
         var mask = s.autoMask === undefined ? 15 : s.autoMask
@@ -109,8 +111,20 @@ NavigableDialog {
         }
     }
 
-    ColumnLayout {
+    Flickable {
+        id: scroller
         width: parent.width
+        implicitWidth: 560
+        implicitHeight: Math.min(content.implicitHeight, Math.max(200, dialog.parent.height - 220))
+        contentWidth: width
+        contentHeight: content.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {}
+
+    ColumnLayout {
+        id: content
+        width: scroller.width - 14
 
         Label {
             Layout.fillWidth: true
@@ -129,6 +143,14 @@ NavigableDialog {
             text: qsTr("Auto chooses: %1").arg(dialog.autoSummary)
             wrapMode: Text.Wrap
             font.bold: true
+        }
+
+        Label {
+            Layout.fillWidth: true
+            visible: dialog.lastResult !== ""
+            text: qsTr("Last working result: %1").arg(dialog.lastResult)
+            wrapMode: Text.Wrap
+            opacity: 0.72
         }
 
         Label {
@@ -262,6 +284,18 @@ NavigableDialog {
         }
 
         Button {
+            text: qsTr("Optimise for this PC")
+            Layout.topMargin: 8
+            ToolTip.visible: hovered
+            ToolTip.delay: 600
+            ToolTip.text: qsTr("Forgets the remembered result. The next connect picks the best working combination again and remembers it.")
+            onClicked: {
+                ComputerManager.resetAutoResult("broker", dialog.hostId)
+                dialog.lastResult = ""
+            }
+        }
+
+        Button {
             text: qsTr("Reset to Auto")
             Layout.topMargin: 8
             onClicked: {
@@ -269,5 +303,6 @@ NavigableDialog {
                 dialog.reject()
             }
         }
+    }
     }
 }

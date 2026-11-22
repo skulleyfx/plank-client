@@ -81,7 +81,7 @@ Item {
     BrokerHostSettingsDialog {
         id: hostSettingsDialog
         onSaved: showStatus(qsTr("Settings saved for %1.").arg(hostName), false)
-        onSaveFailed: showStatus(message, true)
+        onSaveFailed: function(message) { showStatus(message, true) }
     }
 
     function showStatus(text, isError) {

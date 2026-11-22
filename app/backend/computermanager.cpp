@@ -1,6 +1,7 @@
 #include "computermanager.h"
 #include "nvhttp.h"
 #include "settings/plankclientpolicy.h"
+#include "plankautotune.h"
 
 #include <Limelight.h>
 #include <QtEndian>
@@ -16,6 +17,7 @@
 #include <QUrl>
 
 #include <utility>
+#include <atomic>
 #include <limits>
 
 #define SER_HOSTS "hosts"
@@ -92,9 +94,24 @@ bool parseProfileBitrates(const QVariantList& values,
 
 // ---- Stream settings: Auto, inheritance and per-workstation settings ----
 
+// Host ids are case-insensitive as settings keys.
 QString brokerEncoded(const QString& hostId)
 {
-    return QString::fromLatin1(QUrl::toPercentEncoding(hostId));
+    return QString::fromLatin1(QUrl::toPercentEncoding(hostId.toLower()));
+}
+
+// Primary-screen size, refreshed on the UI thread (QGuiApplication must not
+// be asked from the session thread).
+std::atomic<int> g_screenWidth{2560};
+std::atomic<int> g_screenHeight{1440};
+
+void refreshScreenPixels()
+{
+    if (QScreen* screen = QGuiApplication::primaryScreen()) {
+        const qreal ratio = screen->devicePixelRatio();
+        g_screenWidth.store(qRound(screen->size().width() * ratio));
+        g_screenHeight.store(qRound(screen->size().height() * ratio));
+    }
 }
 
 bool brokerHostIdUsable(const QString& hostId)
@@ -289,12 +306,16 @@ struct AutoCandidate
 // Best first. Only combinations the host advertises (an empty advertised list
 // means an older host: nothing is filtered by it).
 QVector<AutoCandidate> rankedAutoCandidates(const QStringList& modes,
-                                            const QStringList& sources)
+                                            const QStringList& sources,
+                                            int featureFlags)
 {
     QVector<AutoCandidate> result;
     if (modes.isEmpty() && sources.isEmpty()) {
-        // Nothing known about the host yet: the remote default used so far.
+        // Nothing known about the host yet: the remote default used so far,
+        // with the profile saved Linux bookmarks use as the second choice.
         result.append({StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420,
+                       StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT});
+        result.append({StreamingPreferences::PLANK_PROFILE_H264_10BIT_444,
                        StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT});
         return result;
     }
@@ -333,7 +354,28 @@ QVector<AutoCandidate> rankedAutoCandidates(const QStringList& modes,
             seen.append(profile);
             if (!StreamingPreferences::isPlankProfileValidForCaptureSource(profile, capture)) continue;
             if (!modes.isEmpty() && !modes.contains(profileModeName(profile))) continue;
+            // The client itself refuses HEVC 10-bit 4:4:4 NVENC on an 8-bit
+            // desktop capture unless the host advertises the feature.
+            if (profile == StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444 &&
+                    StreamingPreferences::isPlankEightBitDesktopCaptureSource(capture) &&
+                    (featureFlags & NvOutputTopology::NvfbcHevc10NvencFeature) == 0) {
+                continue;
+            }
             result.append({profile, capture});
+        }
+    }
+    if (modes.isEmpty() && result.size() < 2) {
+        // An older host that advertises no modes: always keep a second choice.
+        for (const AutoCandidate& extra :
+             {AutoCandidate{StreamingPreferences::PLANK_PROFILE_H264_10BIT_444,
+                            StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT},
+              AutoCandidate{StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420,
+                            StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT}}) {
+            bool present = false;
+            for (const AutoCandidate& c : std::as_const(result)) {
+                present = present || (c.profile == extra.profile && c.capture == extra.capture);
+            }
+            if (!present) result.append(extra);
         }
     }
     return result;
@@ -343,11 +385,7 @@ QVector<AutoCandidate> rankedAutoCandidates(const QStringList& modes,
 // the monitor first, then the largest, never above 3840x2160.
 QString autoVirtualMode(int profile, const QString& current)
 {
-    QSize pixels(2560, 1440);
-    if (QScreen* screen = QGuiApplication::primaryScreen()) {
-        pixels = QSize(qRound(screen->size().width() * screen->devicePixelRatio()),
-                       qRound(screen->size().height() * screen->devicePixelRatio()));
-    }
+    const QSize pixels(g_screenWidth.load(), g_screenHeight.load());
     const double ratio = pixels.height() > 0 ?
                 static_cast<double>(pixels.width()) / pixels.height() : 16.0 / 9.0;
     QString best;
@@ -383,6 +421,7 @@ struct AutoChoice
 };
 
 AutoChoice computeAutoChoice(const QStringList& modes, const QStringList& sources,
+                             int featureFlags, int prefProfile, int prefCapture,
                              int attempt, int mask, int curProfile, int curCapture,
                              const QString& curVm1, int curBitrateKbps)
 {
@@ -393,10 +432,17 @@ AutoChoice computeAutoChoice(const QStringList& modes, const QStringList& source
     r.bitrateKbps = curBitrateKbps;
     if (mask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) {
         QVector<AutoCandidate> filtered;
-        for (const AutoCandidate& c : rankedAutoCandidates(modes, sources)) {
+        for (const AutoCandidate& c : rankedAutoCandidates(modes, sources, featureFlags)) {
             if (!(mask & NvComputer::AUTO_CAPTURE) && c.capture != curCapture) continue;
             if (!(mask & NvComputer::AUTO_PROFILE) && c.profile != curProfile) continue;
             filtered.append(c);
+        }
+        // The combination that last worked goes first (when still offered).
+        for (int i = 1; i < filtered.size(); ++i) {
+            if (filtered[i].profile == prefProfile && filtered[i].capture == prefCapture) {
+                filtered.move(i, 0);
+                break;
+            }
         }
         if (attempt < filtered.size()) {
             r.profile = filtered[attempt].profile;
@@ -407,7 +453,9 @@ AutoChoice computeAutoChoice(const QStringList& modes, const QStringList& source
             return r;
         }
     }
-    if (mask & NvComputer::AUTO_RESOLUTION) {
+    // A Mac host has one fixed virtual display: nothing to size.
+    if ((mask & NvComputer::AUTO_RESOLUTION) &&
+            r.capture != StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
         r.vm1 = autoVirtualMode(r.profile, curVm1);
     }
     if (mask & NvComputer::AUTO_BITRATE) {
@@ -429,7 +477,13 @@ void applyAutoChoice(NvComputer& c, const AutoChoice& a)
         c.plankCaptureSource = a.capture;
     }
     if (c.plankAutoMask & NvComputer::AUTO_RESOLUTION) {
-        c.plankVirtualMode1 = a.vm1;
+        if (a.capture == StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
+            // Not applicable to a Mac host: leave Auto for the resolution.
+            c.plankAutoMask &= ~NvComputer::AUTO_RESOLUTION;
+        }
+        else {
+            c.plankVirtualMode1 = a.vm1;
+        }
     }
     if (c.plankAutoMask & NvComputer::AUTO_BITRATE) {
         while (c.plankProfileBitratesKbps.size() < StreamingPreferences::PLANK_PROFILE_COUNT) {
@@ -455,21 +509,44 @@ int hostLayoutToChoice(const QString& layout)
     return 0;
 }
 
-void saveCachedCaps(const QString& hostId, const QStringList& modes, const QStringList& sources)
+void saveCachedCaps(const QString& hostId, const QStringList& modes, const QStringList& sources,
+                    int flags)
 {
     if (!brokerHostIdUsable(hostId)) return;
     QSettings settings;
     const QString prefix = QStringLiteral("broker-host-caps/") + brokerEncoded(hostId) + QLatin1Char('/');
     settings.setValue(prefix + QStringLiteral("modes"), modes);
     settings.setValue(prefix + QStringLiteral("sources"), sources);
+    settings.setValue(prefix + QStringLiteral("flags"), flags);
 }
 
-void loadCachedCaps(const QString& hostId, QStringList& modes, QStringList& sources)
+void loadCachedCaps(const QString& hostId, QStringList& modes, QStringList& sources, int& flags)
 {
     QSettings settings;
     const QString prefix = QStringLiteral("broker-host-caps/") + brokerEncoded(hostId) + QLatin1Char('/');
     modes = settings.value(prefix + QStringLiteral("modes")).toStringList();
     sources = settings.value(prefix + QStringLiteral("sources")).toStringList();
+    flags = settings.value(prefix + QStringLiteral("flags"), 0).toInt();
+}
+
+// What last worked, per workstation and per user. kind: "broker" (host id) or
+// "pc" (bookmark uuid).
+QString autoResultPrefix(const QString& kind, const QString& id)
+{
+    return QStringLiteral("plank-auto/") + kind + QLatin1Char('/') + brokerEncoded(id) + QLatin1Char('/');
+}
+
+bool loadAutoResult(const QString& kind, const QString& id, int& profile, int& capture,
+                    QString& summary)
+{
+    if (id.isEmpty()) return false;
+    QSettings settings;
+    const QString prefix = autoResultPrefix(kind, id);
+    if (!settings.contains(prefix + QStringLiteral("profile"))) return false;
+    profile = settings.value(prefix + QStringLiteral("profile"), -1).toInt();
+    capture = settings.value(prefix + QStringLiteral("capture"), -1).toInt();
+    summary = settings.value(prefix + QStringLiteral("summary")).toString();
+    return StreamingPreferences::isPlankProfileValidForCaptureSource(profile, capture);
 }
 }
 
@@ -1479,7 +1556,8 @@ void ComputerManager::addNewHostManually(QString address, QString nickname,
                                          int virtualMode2Choice,
                                          int scalingChoice, int videoProfile,
                                          int captureSource,
-                                         QVariantList profileBitrates)
+                                         QVariantList profileBitrates,
+                                         int autoMask)
 {
     NvAddress manualAddress;
     const QString hostLayout = captureSource == StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT && hostLayoutChoice != 0 ?
@@ -1548,6 +1626,8 @@ void ComputerManager::addNewHostManually(QString address, QString nickname,
             bookmark->plankVideoProfile = videoProfile;
             bookmark->plankCaptureSource = captureSource;
             bookmark->plankProfileBitratesKbps = profileBitratesKbps;
+            // An explicit choice in the Add dialog unticked its Auto box.
+            bookmark->plankAutoMask = autoMask & NvComputer::AUTO_ALL;
         }
 
         bool nicknameChanged;
@@ -1672,6 +1752,9 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
     retireBrokerHosts();
 
     const NvAddress address(endpoint.trimmed(), static_cast<uint16_t>(port));
+    // Only the broker's own workstation name may identify a saved bookmark;
+    // never the leased relay endpoint used as a fallback nickname.
+    const QString brokerName = nickname.trimmed();
     if (nickname.trimmed().isEmpty()) {
         nickname = address.address();
     }
@@ -1706,8 +1789,8 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
                 if (loadExplicitBundle(hostId, bundle)) {
                     source = 3;
                 }
-                else if (findSavedBundle(m_KnownHosts, {nickname.trimmed(), hostId},
-                                         QString(), bundle)) {
+                else if (!brokerName.isEmpty() &&
+                         findSavedBundle(m_KnownHosts, {brokerName}, QString(), bundle)) {
                     source = 2;
                 }
                 if (source > 1) {
@@ -1743,7 +1826,9 @@ QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName
     QString source = QStringLiteral("auto");
     QStringList modes;
     QStringList sources;
-    loadCachedCaps(hostId, modes, sources);
+    int flags = 0;
+    refreshScreenPixels();
+    loadCachedCaps(hostId, modes, sources, flags);
     {
         QReadLocker lock(&m_Lock);
         for (NvComputer* c : m_KnownHosts) {
@@ -1752,21 +1837,27 @@ QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName
                     (!c->plankEncodingModes.isEmpty() || !c->plankCaptureSources.isEmpty())) {
                 modes = c->plankEncodingModes;
                 sources = c->plankCaptureSources;
+                flags = c->plankFeatureFlags;
             }
         }
         if (loadExplicitBundle(hostId, bundle)) {
             source = QStringLiteral("saved");
         }
-        else if (findSavedBundle(m_KnownHosts, {hostName, hostId}, QString(), bundle)) {
+        else if (!hostName.trimmed().isEmpty() &&
+                 findSavedBundle(m_KnownHosts, {hostName}, QString(), bundle)) {
             source = QStringLiteral("inherited");
         }
     }
+    int prefProfile = -1, prefCapture = -1;
+    QString lastResult;
+    loadAutoResult(QStringLiteral("broker"), hostId, prefProfile, prefCapture, lastResult);
+    // Summary only while something is on Auto.
     const AutoChoice choice = computeAutoChoice(
-                modes, sources, 0, bundle.autoMask ? bundle.autoMask : NvComputer::AUTO_ALL,
+                modes, sources, flags, prefProfile, prefCapture, 0, bundle.autoMask,
                 bundle.profile, bundle.capture, bundle.vm1,
                 bitrateForProfile(bundle.bitrates, bundle.profile));
     // Show Auto's pick in the controls when they are on Auto.
-    if (source == QLatin1String("auto")) {
+    if (source == QLatin1String("auto") || bundle.autoMask != 0) {
         bundle.profile = choice.profile;
         bundle.capture = choice.capture;
         bundle.vm1 = choice.vm1;
@@ -1786,7 +1877,8 @@ QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName
                StreamingPreferences::plankProfileBitratesToVariantList(bundle.bitrates));
     map.insert(QStringLiteral("encodingModes"), modes);
     map.insert(QStringLiteral("captureSources"), sources);
-    map.insert(QStringLiteral("autoSummary"), choice.summary);
+    map.insert(QStringLiteral("autoSummary"), bundle.autoMask != 0 ? choice.summary : QString());
+    map.insert(QStringLiteral("lastResult"), lastResult);
     return map;
 }
 
@@ -1863,13 +1955,15 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer)
     }
     bool lease;
     QString hostId, serverUuid;
-    int source;
+    int source, flags;
     QStringList modes, sources;
+    refreshScreenPixels();
     {
         QReadLocker lock(&computer->lock);
         if (computer->brokerRetired) {
             return;
         }
+        flags = computer->plankFeatureFlags;
         lease = computer->brokerLease;
         hostId = computer->brokerHostId;
         serverUuid = computer->serverUuid;
@@ -1880,7 +1974,7 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer)
 
     if (lease) {
         if (!modes.isEmpty() || !sources.isEmpty()) {
-            saveCachedCaps(hostId, modes, sources);
+            saveCachedCaps(hostId, modes, sources, flags);
         }
         if (source == 1 && !serverUuid.isEmpty()) {
             // Nothing explicit or inherited by name: the polled host uuid may
@@ -1899,14 +1993,28 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer)
         }
     }
 
+    // What last worked for this workstation is tried first.
+    int prefProfile = -1, prefCapture = -1;
+    {
+        QString lastSummary;
+        QReadLocker readLock(&computer->lock);
+        const QString kind = computer->brokerLease ? QStringLiteral("broker") : QStringLiteral("pc");
+        const QString id = computer->brokerLease ? computer->brokerHostId : computer->uuid;
+        readLock.unlock();
+        loadAutoResult(kind, id, prefProfile, prefCapture, lastSummary);
+    }
+
     QWriteLocker lock(&computer->lock);
     computer->plankAutoAttempt = 0;
+    computer->plankAutoPreferredProfile = prefProfile;
+    computer->plankAutoPreferredCapture = prefCapture;
     if (computer->plankAutoMask == 0) {
         computer->plankAutoSummary.clear();
         return;
     }
     const AutoChoice choice = computeAutoChoice(
-                computer->plankEncodingModes, computer->plankCaptureSources, 0,
+                computer->plankEncodingModes, computer->plankCaptureSources,
+                computer->plankFeatureFlags, prefProfile, prefCapture, 0,
                 computer->plankAutoMask, computer->plankVideoProfile,
                 computer->plankCaptureSource, computer->plankVirtualMode1,
                 bitrateForProfile(computer->plankProfileBitratesKbps,
@@ -1925,8 +2033,11 @@ QString ComputerManager::autoPreviewSummary(NvComputer* computer)
     if (computer->plankAutoMask == 0) {
         return QString();
     }
+    refreshScreenPixels();
     return computeAutoChoice(
-                computer->plankEncodingModes, computer->plankCaptureSources, 0,
+                computer->plankEncodingModes, computer->plankCaptureSources,
+                computer->plankFeatureFlags, computer->plankAutoPreferredProfile,
+                computer->plankAutoPreferredCapture, 0,
                 computer->plankAutoMask, computer->plankVideoProfile,
                 computer->plankCaptureSource, computer->plankVirtualMode1,
                 bitrateForProfile(computer->plankProfileBitratesKbps,
@@ -1943,8 +2054,11 @@ bool ComputerManager::advanceAutoSettings(NvComputer* computer)
             computer->plankAutoAttempt >= 1) {
         return false;
     }
+    // Uses only the screen size cached on the UI thread.
     const AutoChoice choice = computeAutoChoice(
                 computer->plankEncodingModes, computer->plankCaptureSources,
+                computer->plankFeatureFlags, computer->plankAutoPreferredProfile,
+                computer->plankAutoPreferredCapture,
                 computer->plankAutoAttempt + 1, computer->plankAutoMask,
                 computer->plankVideoProfile, computer->plankCaptureSource,
                 computer->plankVirtualMode1,
@@ -1953,10 +2067,67 @@ bool ComputerManager::advanceAutoSettings(NvComputer* computer)
     if (!choice.ok) {
         return false;
     }
+    // The combination tried first was refused: do not try it first again.
+    const bool stale = computer->plankAutoPreferredProfile >= 0;
+    const QString kind = computer->brokerLease ? QStringLiteral("broker") : QStringLiteral("pc");
+    const QString id = computer->brokerLease ? computer->brokerHostId : computer->uuid;
+    computer->plankAutoPreferredProfile = -1;
+    computer->plankAutoPreferredCapture = -1;
+    if (stale && !id.isEmpty()) {
+        QSettings().remove(autoResultPrefix(kind, id).chopped(1));
+    }
     ++computer->plankAutoAttempt;
     applyAutoChoice(*computer, choice);
     qInfo() << "PLANK host refused the stream settings; trying" << computer->plankAutoSummary;
     return true;
+}
+
+void ComputerManager::rememberWorkingCombination(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return;
+    }
+    QString kind, id, summary;
+    int profile, capture;
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->brokerRetired ||
+                !(computer->plankAutoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE))) {
+            return;
+        }
+        kind = computer->brokerLease ? QStringLiteral("broker") : QStringLiteral("pc");
+        id = computer->brokerLease ? computer->brokerHostId : computer->uuid;
+        profile = computer->plankVideoProfile;
+        capture = computer->plankCaptureSource;
+        summary = computer->plankAutoSummary;
+    }
+    if (id.isEmpty() || id.size() > 253) {
+        return;
+    }
+    QSettings settings;
+    const QString prefix = autoResultPrefix(kind, id);
+    settings.setValue(prefix + QStringLiteral("profile"), profile);
+    settings.setValue(prefix + QStringLiteral("capture"), capture);
+    settings.setValue(prefix + QStringLiteral("summary"), summary);
+}
+
+void ComputerManager::resetAutoResult(QString kind, QString id)
+{
+    if ((kind != QLatin1String("broker") && kind != QLatin1String("pc")) || id.isEmpty()) {
+        return;
+    }
+    QSettings().remove(autoResultPrefix(kind, id).chopped(1));
+}
+
+QString ComputerManager::autoResultSummary(QString kind, QString id)
+{
+    int profile, capture;
+    QString summary;
+    if ((kind != QLatin1String("broker") && kind != QLatin1String("pc")) ||
+            !loadAutoResult(kind, id, profile, capture, summary)) {
+        return QString();
+    }
+    return summary;
 }
 
 QString ComputerManager::brokerTargetUuid()
