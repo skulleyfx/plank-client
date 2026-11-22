@@ -5,6 +5,8 @@
 #include "settings/plankclientpolicy.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QUuid>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -260,6 +262,9 @@ void BrokerController::clearSession()
     m_SessionStored = false;
     BrokerSessionStore::clearAllExcept(QString());
     m_Hosts.clear();
+    m_LayoutPrefix.clear();
+    m_SavedLayout = BrokerLayout::Layout();
+    rebuildLayout();
     m_ImageQueue.clear();
     m_ImageFailed.clear();
     m_ImageFetching = false;
@@ -309,6 +314,158 @@ void BrokerController::setLastPage(QString page)
     }
     QSettings settings;
     settings.setValue(SER_UI_LAST_PAGE, page);
+}
+
+// Settings key prefix for this broker and user: a hash, so no address or user
+// name characters end up in key names.
+QString BrokerController::layoutKeyPrefix() const
+{
+    if (m_Username.isEmpty()) {
+        return QString();
+    }
+    const QByteArray id = (brokerAddress() + QLatin1Char('\n') + m_Username).toUtf8();
+    return QStringLiteral("broker/layout/") +
+           QString::fromLatin1(QCryptographicHash::hash(id, QCryptographicHash::Sha256).toHex().left(24));
+}
+
+int BrokerController::tileSize() const
+{
+    const QString prefix = layoutKeyPrefix();
+    if (prefix.isEmpty()) {
+        return 200;
+    }
+    QSettings settings;
+    return qBound(120, settings.value(prefix + QStringLiteral("/tileSize"), 200).toInt(), 420);
+}
+
+void BrokerController::setTileSize(int size)
+{
+    const QString prefix = layoutKeyPrefix();
+    if (prefix.isEmpty()) {
+        return;
+    }
+    QSettings settings;
+    settings.setValue(prefix + QStringLiteral("/tileSize"), qBound(120, size, 420));
+}
+
+// Merges the saved arrangement (loaded when the user changes) with the live
+// host list and rebuilds what QML shows. Nothing is written here: a short or
+// empty list from the broker must not wipe the saved order, so only the user's
+// own changes (commitLayout) save.
+void BrokerController::rebuildLayout()
+{
+    const QString prefix = layoutKeyPrefix();
+    if (prefix != m_LayoutPrefix) {
+        m_LayoutPrefix = prefix;
+        m_SavedLayout = BrokerLayout::Layout();
+        if (!prefix.isEmpty()) {
+            QSettings settings;
+            m_SavedLayout = BrokerLayout::parse(settings.value(prefix + QStringLiteral("/items")).toString().toUtf8());
+        }
+    }
+    QStringList ids;
+    QHash<QString, QVariantMap> byId;
+    for (const QVariant& value : m_Hosts) {
+        const QVariantMap host = value.toMap();
+        ids.append(host.value(QStringLiteral("id")).toString());
+        byId.insert(ids.last(), host);
+    }
+    m_Layout = BrokerLayout::merge(m_SavedLayout, ids);
+
+    auto inUse = [](const QVariantMap& host) {
+        return host.value(QStringLiteral("busy")).toBool() ||
+               !host.value(QStringLiteral("connectedUsers")).toStringList().isEmpty();
+    };
+    QVariantList items;
+    for (const BrokerLayout::Item& item : m_Layout.items) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("id"), item.id);
+        if (item.isFolder) {
+            QVariantList members;
+            int busyCount = 0;
+            for (const QString& id : item.hosts) {
+                members.append(byId.value(id));
+                busyCount += inUse(byId.value(id)) ? 1 : 0;
+            }
+            entry.insert(QStringLiteral("kind"), QStringLiteral("folder"));
+            entry.insert(QStringLiteral("name"), item.name);
+            entry.insert(QStringLiteral("members"), members);
+            entry.insert(QStringLiteral("memberCount"), members.size());
+            entry.insert(QStringLiteral("inUseCount"), busyCount);
+        }
+        else {
+            entry.insert(QStringLiteral("kind"), QStringLiteral("host"));
+            entry.insert(QStringLiteral("name"), byId.value(item.id).value(QStringLiteral("name")));
+            entry.insert(QStringLiteral("host"), byId.value(item.id));
+        }
+        items.append(entry);
+    }
+    m_LayoutItems = items;
+    emit layoutChanged();
+}
+
+// A change the user made: it becomes the saved arrangement.
+void BrokerController::commitLayout(const BrokerLayout::Layout& layout)
+{
+    m_SavedLayout = layout;
+    if (!m_LayoutPrefix.isEmpty()) {
+        QSettings settings;
+        settings.setValue(m_LayoutPrefix + QStringLiteral("/items"), QString::fromUtf8(BrokerLayout::toJson(layout)));
+    }
+    rebuildLayout();
+}
+
+void BrokerController::moveItem(QString containerId, QString itemId, bool isFolder, int toIndex)
+{
+    BrokerLayout::Layout layout = m_Layout;
+    const bool moved = containerId.isEmpty() ? BrokerLayout::moveTopLevel(layout, itemId, isFolder, toIndex)
+                                             : BrokerLayout::moveInFolder(layout, containerId, itemId, toIndex);
+    if (moved) {
+        commitLayout(layout);
+    }
+}
+
+QString BrokerController::createFolder(QString draggedHostId, QString targetHostId)
+{
+    BrokerLayout::Layout layout = m_Layout;
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!BrokerLayout::createFolder(layout, draggedHostId, targetHostId, id, tr("Folder"))) {
+        return QString();
+    }
+    commitLayout(layout);
+    return id;
+}
+
+void BrokerController::addToFolder(QString hostId, QString folderId)
+{
+    BrokerLayout::Layout layout = m_Layout;
+    if (BrokerLayout::addToFolder(layout, hostId, folderId)) {
+        commitLayout(layout);
+    }
+}
+
+void BrokerController::moveOutOfFolder(QString hostId)
+{
+    BrokerLayout::Layout layout = m_Layout;
+    if (BrokerLayout::removeFromFolder(layout, hostId)) {
+        commitLayout(layout);
+    }
+}
+
+void BrokerController::removeFolder(QString folderId)
+{
+    BrokerLayout::Layout layout = m_Layout;
+    if (BrokerLayout::removeFolder(layout, folderId)) {
+        commitLayout(layout);
+    }
+}
+
+void BrokerController::renameFolder(QString folderId, QString name)
+{
+    BrokerLayout::Layout layout = m_Layout;
+    if (BrokerLayout::renameFolder(layout, folderId, name)) {
+        commitLayout(layout);
+    }
 }
 
 void BrokerController::signIn(QString username, QString password)
@@ -481,6 +638,7 @@ void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
         entry.insert(QStringLiteral("online"), host.online);
         entry.insert(QStringLiteral("busy"), host.busy);
         entry.insert(QStringLiteral("inUseBy"), host.inUseBy);
+        entry.insert(QStringLiteral("connectedUsers"), host.connectedUsers);
         entry.insert(QStringLiteral("connectable"), host.connectable);
         entry.insert(QStringLiteral("reason"), host.reason);
         entry.insert(QStringLiteral("state"), state);
@@ -508,6 +666,7 @@ void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
         list.append(entry);
     }
     m_Hosts = list;
+    rebuildLayout();
     emit hostsChanged();
     fetchNextImage();
 }

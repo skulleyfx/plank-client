@@ -5,6 +5,7 @@
 
 #include "plankbroker.h"
 #include "brokersessionstore.h"
+#include "brokerlayout.h"
 
 using namespace PlankBroker;
 
@@ -91,6 +92,12 @@ private slots:
     void sessionStoreRejectsOtherBrokerOrPins();
     void sessionStoreFileHoldsNoPlaintext();
     void sessionStoreClearOthers();
+    void layoutMergeWithLiveHosts();
+    void layoutFolderCreateAddRemoveDissolve();
+    void layoutRemoveFolderAndRename();
+    void layoutMoves();
+    void layoutJsonRoundTrip();
+    void layoutCorruptJson();
     void hostImageSha();
     void hostImageVerification();
     void spkiHashMatchesOpenssl();
@@ -695,6 +702,141 @@ void TestPlankBroker::sessionStoreClearOthers()
     QVERIFY(!QFileInfo::exists(BrokerSessionStore::pathFor(dir.path(), QStringLiteral("b.test:29000"))));
     BrokerSessionStore::clearOthersIn(dir.path(), QString());
     QVERIFY(QDir(dir.path()).entryList(QDir::Files).isEmpty());
+}
+
+namespace {
+BrokerLayout::Item hostItem(const QString& id)
+{
+    BrokerLayout::Item item;
+    item.id = id;
+    return item;
+}
+
+BrokerLayout::Item folderItem(const QString& id, const QString& name, const QStringList& hosts)
+{
+    BrokerLayout::Item item;
+    item.isFolder = true;
+    item.id = id;
+    item.name = name;
+    item.hosts = hosts;
+    return item;
+}
+
+// Compact description: "a F1[b,c] d"
+QString describe(const BrokerLayout::Layout& layout)
+{
+    QStringList parts;
+    for (const BrokerLayout::Item& item : layout.items) {
+        parts.append(item.isFolder ? item.id + QLatin1Char('[') + item.hosts.join(QLatin1Char(',')) + QLatin1Char(']')
+                                   : item.id);
+    }
+    return parts.join(QLatin1Char(' '));
+}
+}
+
+void TestPlankBroker::layoutMergeWithLiveHosts()
+{
+    BrokerLayout::Layout saved;
+    saved.items = {hostItem("c"), folderItem("F1", "Edit", {"a", "gone", "b"}), hostItem("old"), hostItem("c")};
+    // old vanished, d and e are new (live order), duplicate c is dropped
+    BrokerLayout::Layout merged = BrokerLayout::merge(saved, {"a", "b", "c", "d", "e"});
+    QCOMPARE(describe(merged), QStringLiteral("c F1[a,b] d e"));
+    // a folder reduced to one live member dissolves in place
+    merged = BrokerLayout::merge(saved, {"a", "c"});
+    QCOMPARE(describe(merged), QStringLiteral("c a"));
+    // a folder with no live member disappears; empty saved layout keeps live order
+    merged = BrokerLayout::merge(saved, {"c"});
+    QCOMPARE(describe(merged), QStringLiteral("c"));
+    QCOMPARE(describe(BrokerLayout::merge(BrokerLayout::Layout(), {"x", "y", "x"})), QStringLiteral("x y"));
+    QVERIFY(BrokerLayout::merge(saved, {}).items.isEmpty());
+}
+
+void TestPlankBroker::layoutFolderCreateAddRemoveDissolve()
+{
+    BrokerLayout::Layout layout;
+    layout.items = {hostItem("a"), hostItem("b"), hostItem("c"), hostItem("d")};
+    // drag d onto b: folder at b's position holding b, d
+    QVERIFY(BrokerLayout::createFolder(layout, "d", "b", "F1", "  "));
+    QCOMPARE(describe(layout), QStringLiteral("a F1[b,d] c"));
+    QCOMPARE(layout.items[1].name, QStringLiteral("Folder"));
+    QVERIFY(!BrokerLayout::createFolder(layout, "a", "a", "F2"));
+    QVERIFY(!BrokerLayout::createFolder(layout, "a", "b", "F2")); // b is inside a folder
+    QVERIFY(!BrokerLayout::createFolder(layout, "a", "c", "F1")); // id in use
+    QCOMPARE(describe(layout), QStringLiteral("a F1[b,d] c"));
+    // add
+    QVERIFY(BrokerLayout::addToFolder(layout, "a", "F1"));
+    QCOMPARE(describe(layout), QStringLiteral("F1[b,d,a] c"));
+    QVERIFY(!BrokerLayout::addToFolder(layout, "a", "F1"));
+    QVERIFY(!BrokerLayout::addToFolder(layout, "zzz", "F1"));
+    // take out: lands after the folder
+    QVERIFY(BrokerLayout::removeFromFolder(layout, "d"));
+    QCOMPARE(describe(layout), QStringLiteral("F1[b,a] d c"));
+    QVERIFY(!BrokerLayout::removeFromFolder(layout, "c"));
+    // one member left: the folder dissolves, remaining member takes its place
+    QVERIFY(BrokerLayout::removeFromFolder(layout, "b"));
+    QCOMPARE(describe(layout), QStringLiteral("a b d c"));
+    // moving between folders dissolves the emptied one
+    QVERIFY(BrokerLayout::createFolder(layout, "b", "a", "F1"));
+    QVERIFY(BrokerLayout::createFolder(layout, "c", "d", "F2"));
+    QCOMPARE(describe(layout), QStringLiteral("F1[a,b] F2[d,c]"));
+    QVERIFY(BrokerLayout::addToFolder(layout, "a", "F2"));
+    QCOMPARE(describe(layout), QStringLiteral("b F2[d,c,a]"));
+}
+
+void TestPlankBroker::layoutRemoveFolderAndRename()
+{
+    BrokerLayout::Layout layout;
+    layout.items = {hostItem("a"), folderItem("F1", "X", {"b", "c", "d"}), hostItem("e")};
+    QVERIFY(BrokerLayout::renameFolder(layout, "F1", "  Hero   shots  "));
+    QCOMPARE(layout.items[1].name, QStringLiteral("Hero shots"));
+    QVERIFY(BrokerLayout::renameFolder(layout, "F1", QString(200, QLatin1Char('x'))));
+    QCOMPARE(layout.items[1].name.size(), BrokerLayout::MaximumFolderNameLength);
+    QVERIFY(!BrokerLayout::renameFolder(layout, "nope", "Y"));
+    QVERIFY(BrokerLayout::removeFolder(layout, "F1"));
+    QCOMPARE(describe(layout), QStringLiteral("a b c d e"));
+    QVERIFY(!BrokerLayout::removeFolder(layout, "F1"));
+}
+
+void TestPlankBroker::layoutMoves()
+{
+    BrokerLayout::Layout layout;
+    layout.items = {hostItem("a"), hostItem("b"), folderItem("F1", "X", {"c", "d", "e"}), hostItem("f")};
+    QVERIFY(BrokerLayout::moveTopLevel(layout, "a", false, 2));
+    QCOMPARE(describe(layout), QStringLiteral("b F1[c,d,e] a f"));
+    QVERIFY(BrokerLayout::moveTopLevel(layout, "F1", true, 99)); // clamped
+    QCOMPARE(describe(layout), QStringLiteral("b a f F1[c,d,e]"));
+    QVERIFY(!BrokerLayout::moveTopLevel(layout, "b", false, 0));
+    QVERIFY(!BrokerLayout::moveTopLevel(layout, "F1", false, 0)); // kind must match
+    QVERIFY(BrokerLayout::moveInFolder(layout, "F1", "e", 0));
+    QCOMPARE(describe(layout), QStringLiteral("b a f F1[e,c,d]"));
+    QVERIFY(!BrokerLayout::moveInFolder(layout, "F1", "a", 0));
+}
+
+void TestPlankBroker::layoutJsonRoundTrip()
+{
+    BrokerLayout::Layout layout;
+    layout.items = {hostItem("a"), folderItem("11111111-2222", "Plates \u00e9", {"b", "c"}), hostItem("d")};
+    const QByteArray json = BrokerLayout::toJson(layout);
+    QVERIFY(BrokerLayout::parse(json) == layout);
+    const QJsonObject root = QJsonDocument::fromJson(json).object();
+    QCOMPARE(root.value("version").toInt(), 1);
+    QCOMPARE(root.value("items").toArray().size(), 3);
+    QCOMPARE(root.value("items").toArray()[1].toObject().value("folder").toString(), QString::fromUtf8("Plates \u00e9"));
+}
+
+void TestPlankBroker::layoutCorruptJson()
+{
+    QVERIFY(BrokerLayout::parse(QByteArray()).items.isEmpty());
+    QVERIFY(BrokerLayout::parse("not json{").items.isEmpty());
+    QVERIFY(BrokerLayout::parse("[1,2]").items.isEmpty());
+    QVERIFY(BrokerLayout::parse("{\"version\":2,\"items\":[\"a\"]}").items.isEmpty());
+    QVERIFY(BrokerLayout::parse("{\"version\":1,\"items\":\"a\"}").items.isEmpty());
+    // bad entries are skipped; one-member and duplicate folders and duplicate hosts are repaired
+    const BrokerLayout::Layout layout = BrokerLayout::parse(
+        "{\"version\":1,\"items\":[\"a\",5,null,\"\",{\"folder\":1,\"id\":\"F1\",\"hosts\":[\"b\",7,\"c\"]},"
+        "{\"folder\":\"y\",\"id\":\"F2\",\"hosts\":[\"d\"]},{\"id\":\"F3\",\"hosts\":\"zz\"},\"a\",\"b\"]}");
+    QCOMPARE(describe(layout), QStringLiteral("a F1[b,c] d"));
+    QCOMPARE(layout.items[1].name, QStringLiteral("Folder"));
 }
 
 QTEST_APPLESS_MAIN(TestPlankBroker)

@@ -2,6 +2,7 @@
 
 #include "backend/plankbroker.h"
 #include "backend/plankbrokerclient.h"
+#include "brokerlayout.h"
 
 #include <QHash>
 #include <QObject>
@@ -55,6 +56,10 @@ class BrokerController : public QObject
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(QVariantList hosts READ hosts NOTIFY hostsChanged)
     Q_PROPERTY(QString leaseHostId READ leaseHostId NOTIFY leaseChanged)
+    // The tiles in saved order: top-level entries, each {kind: "host", id,
+    // name, host: <host entry>} or {kind: "folder", id, name, members:
+    // [<host entry>...], memberCount, inUseCount}.
+    Q_PROPERTY(QVariantList layoutItems READ layoutItems NOTIFY layoutChanged)
 
 public:
     explicit BrokerController(QObject* parent = nullptr);
@@ -70,6 +75,7 @@ public:
     bool busy() const { return m_Busy; }
     QVariantList hosts() const { return m_Hosts; }
     QString leaseHostId() const { return m_LeaseHostId; }
+    QVariantList layoutItems() const { return m_LayoutItems; }
 
     // Validates and stores the broker address (host or host:port, default
     // 29000) and the SPKI SHA-256 pin list. Returns an error text, or an
@@ -81,6 +87,20 @@ public:
     Q_INVOKABLE QString lastUsername() const;
     Q_INVOKABLE QString lastPage() const;
     Q_INVOKABLE void setLastPage(QString page);
+
+    // Tile size (target cell width in px, 120..420, default 200) and tile
+    // arrangement, kept in QSettings per broker address and user name.
+    Q_INVOKABLE int tileSize() const;
+    Q_INVOKABLE void setTileSize(int size);
+    // containerId is "" for the top level or a folder id. toIndex is a
+    // position in that container's current list.
+    Q_INVOKABLE void moveItem(QString containerId, QString itemId, bool isFolder, int toIndex);
+    // Returns the new folder's id, or "" when nothing was created.
+    Q_INVOKABLE QString createFolder(QString draggedHostId, QString targetHostId);
+    Q_INVOKABLE void addToFolder(QString hostId, QString folderId);
+    Q_INVOKABLE void moveOutOfFolder(QString hostId);
+    Q_INVOKABLE void removeFolder(QString folderId);
+    Q_INVOKABLE void renameFolder(QString folderId, QString name);
 
     // Lower-cases the user name and signs in with the password only.
     Q_INVOKABLE void signIn(QString username, QString password);
@@ -99,6 +119,7 @@ public:
     static QByteArray readCachedImage(const QString& sha256);
 
 signals:
+    void layoutChanged();
     void settingsChanged();
     void signedInChanged();
     void busyChanged();
@@ -130,6 +151,9 @@ private:
     void clearSession();
     void resumeSession();
     void signOutLocally(const QString& message);
+    QString layoutKeyPrefix() const;
+    void rebuildLayout();
+    void commitLayout(const BrokerLayout::Layout& layout);
     void applyHosts(const QVector<PlankBroker::Host>& hosts);
     void startKeepalive(const QString& hostId, int expiresIn);
     void stopKeepalive();
@@ -150,6 +174,12 @@ private:
     bool m_SessionStored = false; // DPAPI copy exists; kept on quit
     bool m_Busy = false;
     QVariantList m_Hosts;
+    // Saved arrangement as stored (m_LayoutPrefix says whose), the merge with
+    // the live host list, and what QML shows.
+    QString m_LayoutPrefix;
+    BrokerLayout::Layout m_SavedLayout;
+    BrokerLayout::Layout m_Layout;
+    QVariantList m_LayoutItems;
     quint64 m_Generation = 0;
 
     // Host pictures: sha256 values known to be verified on disk, the queue of

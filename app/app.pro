@@ -271,6 +271,7 @@ SOURCES += \
     backend/brokerdevicekey.cpp \
     backend/brokersessionstore.cpp \
     gui/brokercontroller.cpp \
+    gui/brokerlayout.cpp \
     cli/commandlineparser.cpp \
     cli/startstream.cpp \
     settings/plankclientpolicy.cpp \
@@ -319,6 +320,7 @@ HEADERS += \
     backend/brokerdevicekey.h \
     backend/brokersessionstore.h \
     gui/brokercontroller.h \
+    gui/brokerlayout.h \
     cli/commandlineparser.h \
     cli/startstream.h \
     settings/streamingpreferences.h \
