@@ -2303,6 +2303,12 @@ bool Session::startConnectionAsync(bool reconnecting,
             }
         }
 
+        // The host took this capture/encoding combination: Auto tries it
+        // first next time.
+        if (m_ComputerManager != nullptr) {
+            m_ComputerManager->rememberWorkingCombination(m_Computer);
+        }
+
         // Record the successful launch immediately. If low-level transport
         // setup fails afterward, the next bounded attempt must resume this
         // app instead of issuing a second launch request.
@@ -2327,6 +2333,33 @@ bool Session::startConnectionAsync(bool reconnecting,
             qInfo() << "PLANK authentication token consumed after launch";
         }
     } catch (const GfeHttpResponseException& e) {
+        if (!reconnecting && e.getStatusCode() == 400 &&
+                QString::fromUtf8(e.getStatusMessage()).startsWith(
+                    QStringLiteral("Unsupported PLANK"))) {
+            // The host does not take this capture/encoding combination.
+            bool leased;
+            QString hostId, hostName;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                leased = m_Computer->brokerLease;
+                hostId = m_Computer->brokerHostId;
+                hostName = m_Computer->name;
+            }
+            if (leased) {
+                emit sessionCleanupWaitChanged(false, QString());
+                // With Auto, try the next best one once, as a new connect.
+                if (m_ComputerManager != nullptr &&
+                        m_ComputerManager->advanceAutoSettings(m_Computer)) {
+                    emit brokerAutoRetryRequested(hostName);
+                    return false;
+                }
+                emit displayLaunchError(
+                            tr("This workstation doesn't support these stream settings. "
+                               "Open its settings (\xE2\x9A\x99) and choose another encoding profile."));
+                emit brokerSettingsRejected(hostId);
+                return false;
+            }
+        }
         if (reconnecting && PlankReconnectPolicy::terminalStatus(e.getStatusCode(), false)) {
             // Operator consent cannot recover through automatic reauthentication.
             m_Lifecycle.stop();
@@ -2366,6 +2399,15 @@ bool Session::startConnectionAsync(bool reconnecting,
     LiSetPlankNativeControlSender(nullptr, nullptr);
     LiSetPlankNativeInputSender(nullptr, nullptr);
 #endif
+    {
+        // Remote access: the broker's relay forwards only the leased port (TCP
+        // and UDP) to the workstation, so the transport must use it instead
+        // of the port the host advertises for itself.
+        QReadLocker lock(&m_Computer->lock);
+        if (m_Computer->brokerLease) {
+            plankTransportPort = m_Computer->activeAddress.port();
+        }
+    }
     if (!startPlankTransportDataPlane(plankTransportPort,
                                  plankTransportCertificateSha256,
                                  plankTransportToken,
