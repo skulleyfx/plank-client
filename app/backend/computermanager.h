@@ -286,11 +286,19 @@ public:
     // What Auto would choose now, as text; empty when nothing is on Auto.
     QString autoPreviewSummary(NvComputer* computer);
 
-    // The host refused the stream settings (400). When capture/encoding are on
-    // Auto and a further combination exists, switch to it, mark it for the
-    // replacement connect and return true (once per connect).
+    // The host refused the stream settings (400), or the Session refused them
+    // before launch (profile not advertised, not decodable here). When
+    // capture/encoding are on Auto and a further combination exists, switch
+    // to it, mark it for the replacement connect and return true (at most
+    // PlankAutoPick::MaximumFallbacks times per connect).
     // Thread-safe (called from the session thread).
     bool advanceAutoSettings(NvComputer* computer);
+
+    // False while a remote access bookmark on Auto cannot tell its host
+    // platform yet (no settled serverinfo and nothing cached for that
+    // workstation): the one-click connect waits a little for the next poll
+    // before resolving Auto. True for everything else.
+    bool hostPlatformKnown(NvComputer* computer);
 
     // A launch with this capture/encoding combination was accepted: remember
     // it per workstation (per user) so Auto tries it first next time.

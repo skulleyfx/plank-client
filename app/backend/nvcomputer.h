@@ -133,6 +133,9 @@ public:
     // resolved, 1 Auto, 2 inherited from a saved bookmark, 3 the user's
     // per-workstation settings. Never saved.
     int brokerSettingsSource = 0;
+    // Host platform last seen for this broker workstation (0 none), used by
+    // Auto until the live serverinfo settles. Never saved with the bookmark.
+    int brokerCachedPlatform = 0;
     // Settings that follow "Auto (recommended)" instead of the stored value
     // (bits of PlankAutoFlag). Only broker bookmarks use Auto in this Client
     // line; saved bookmarks keep 0 (every setting manual) and it is not

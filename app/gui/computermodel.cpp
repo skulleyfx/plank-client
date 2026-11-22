@@ -540,6 +540,11 @@ int ComputerModel::connectState(int computerIndex)
     return computer->state == NvComputer::CS_OFFLINE ? 1 : 0;
 }
 
+bool ComputerModel::hostPlatformKnown(int computerIndex)
+{
+    return m_ComputerManager->hostPlatformKnown(computerAt(computerIndex));
+}
+
 void ComputerModel::respondToAuthenticationTakeover(bool accepted)
 {
     if (m_AuthenticationTakeover) m_AuthenticationTakeover->respond(accepted);

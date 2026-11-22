@@ -714,7 +714,9 @@ bool NvComputer::update(const NvComputer& that, NvAddress expectedAddress)
     ASSIGN_IF_CHANGED(plankAuthentication);
     ASSIGN_IF_CHANGED(plankHostMetadataVersion);
     ASSIGN_IF_CHANGED(plankHostVersion);
-    ASSIGN_IF_CHANGED(plankCaptureSources);
+    // The host fills this from a background probe and answers empty until
+    // the probe has run: keep the last list rather than forget a Windows host.
+    ASSIGN_IF_CHANGED_AND_NONEMPTY(plankCaptureSources);
     ASSIGN_IF_CHANGED(plankTopologyVersion);
     ASSIGN_IF_CHANGED(plankFeatureFlags);
     ASSIGN_IF_CHANGED(plankTangentVersion);

@@ -1,6 +1,7 @@
 #include "computermanager.h"
 #include "clientdisplays.h"
 #include "nvhttp.h"
+#include "plankautopick.h"
 #include "settings/plankclientpolicy.h"
 
 #include <Limelight.h>
@@ -468,7 +469,30 @@ QString autoHostLayout(const QString& layout, const AutoChoice& a)
                 QString::fromLatin1(NvOutputTopology::SingleHostLayout) : layout;
 }
 
-AutoChoice computeAutoChoice(int platform, int featureFlags, int prefProfile, int prefCapture,
+// PlankAutoPick spells the Limelight values out; keep them in step.
+static_assert(SCM_H264 == 0x00000001 && SCM_H264_HIGH8_422 == 0x02000000 &&
+              SCM_H264_HIGH8_444 == 0x00040000 && SCM_H264_HIGH10_444 == 0x01000000 &&
+              SCM_H264_HIGH10_422 == 0x04000000 && SCM_HEVC == 0x00000100 &&
+              SCM_HEVC_MAIN10 == 0x00000200 && SCM_HEVC_REXT8_444 == 0x00080000 &&
+              SCM_HEVC_REXT10_444 == 0x00100000, "SCM values changed");
+static_assert(VIDEO_FORMAT_H264 == 0x0001 && VIDEO_FORMAT_H264_HIGH8_422 == 0x0002 &&
+              VIDEO_FORMAT_H264_HIGH8_444 == 0x0004 && VIDEO_FORMAT_H264_HIGH10_444 == 0x0008 &&
+              VIDEO_FORMAT_H264_HIGH10_422 == 0x0010 && VIDEO_FORMAT_H265 == 0x0100 &&
+              VIDEO_FORMAT_H265_MAIN10 == 0x0200 && VIDEO_FORMAT_H265_REXT8_444 == 0x0400 &&
+              VIDEO_FORMAT_H265_REXT10_444 == 0x0800, "VIDEO_FORMAT values changed");
+
+// Whether the host's ServerCodecModeSupport (0 = not known yet) offers the
+// profile's video format. The Session refuses a profile the host does not
+// advertise before launching, so Auto never picks one when it knows.
+bool serverAdvertisesProfile(int serverCodecModes, int profile)
+{
+    const auto* item = plank_encoding_profile(profile);
+    return item != nullptr &&
+            PlankAutoPick::serverAdvertisesVideoFormat(serverCodecModes, item->video_format);
+}
+
+AutoChoice computeAutoChoice(int platform, int featureFlags, int serverCodecModes,
+                             int prefProfile, int prefCapture,
                              int attempt, int mask, int curProfile, int curCapture,
                              const QString& curVm1, int curBitrateKbps)
 {
@@ -478,11 +502,17 @@ AutoChoice computeAutoChoice(int platform, int featureFlags, int prefProfile, in
     r.vm1 = curVm1;
     r.bitrateKbps = curBitrateKbps;
     if (mask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) {
-        QVector<AutoCandidate> filtered;
+        QVector<AutoCandidate> filtered, advertised;
         for (const AutoCandidate& c : rankedAutoCandidates(platform, featureFlags)) {
             if (!(mask & NvComputer::AUTO_CAPTURE) && c.capture != curCapture) continue;
             if (!(mask & NvComputer::AUTO_PROFILE) && c.profile != curProfile) continue;
             filtered.append(c);
+            if (serverAdvertisesProfile(serverCodecModes, c.profile)) advertised.append(c);
+        }
+        // Only what the host advertises, unless that leaves nothing (then the
+        // host or the Session has the last word).
+        if (!advertised.isEmpty()) {
+            filtered = advertised;
         }
         // The combination that last worked goes first (when still offered).
         for (int i = 1; i < filtered.size(); ++i) {
@@ -560,11 +590,26 @@ int hostLayoutToChoice(const QString& layout)
     return 0;
 }
 
-// Caller holds c.lock.
-int hostPlatformOf(const NvComputer& c)
+// Caller holds c.lock. What the host's serverinfo says now.
+int liveHostPlatformOf(const NvComputer& c)
 {
     return NvOutputTopology::hostPlatform(c.plankTopologyVersion, c.plankFeatureFlags,
                                           c.plankCaptureSources);
+}
+
+// Caller holds c.lock. The live answer once settled; until then (no
+// serverinfo yet, or a Windows host whose capture probe has not answered)
+// what was last seen for this remote access workstation.
+int hostPlatformOf(const NvComputer& c)
+{
+    return PlankAutoPick::effectivePlatform(liveHostPlatformOf(c), c.plankCaptureSources,
+                                            c.brokerLease ? c.brokerCachedPlatform : 0);
+}
+
+// Caller holds c.lock.
+bool livePlatformSettled(const NvComputer& c)
+{
+    return PlankAutoPick::platformSettled(liveHostPlatformOf(c), c.plankCaptureSources);
 }
 
 QString brokerCapsPrefix(const QString& hostId)
@@ -1844,6 +1889,12 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
         bookmark->brokerLease = true;
         bookmark->brokerHostId = hostId;
         bookmark->brokerHostCertSha256 = hostCertSha256.trimmed().toLower();
+        {
+            // What this workstation was last seen as, until its serverinfo
+            // settles (Auto must not rank the Linux list for a Windows host).
+            int cachedFlags = 0;
+            loadCachedCaps(hostId, bookmark->brokerCachedPlatform, cachedFlags);
+        }
         NvHTTP::registerPinnedEndpoint(address, bookmark->brokerHostCertSha256);
         m_KnownHosts[bookmark->uuid] = bookmark;
         m_BrokerTargetUuid = bookmark->uuid;
@@ -1888,7 +1939,7 @@ QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName
     QString lastResult;
     loadAutoResult(QStringLiteral("broker"), hostId, prefProfile, prefCapture, lastResult);
     const AutoChoice choice = computeAutoChoice(
-                platform, flags, prefProfile, prefCapture, 0, bundle.autoMask,
+                platform, flags, 0, prefProfile, prefCapture, 0, bundle.autoMask,
                 bundle.profile, bundle.capture, bundle.vm1,
                 bitrateForProfile(bundle.bitrates, bundle.profile));
     // Show Auto's pick in the controls that are on Auto.
@@ -1985,6 +2036,7 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer, bool beforeSes
     bool lease;
     QString hostId, serverUuid;
     int source, flags, platform;
+    bool settled;
     refreshScreenPixels();
     {
         QWriteLocker lock(&computer->lock);
@@ -2001,7 +2053,8 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer, bool beforeSes
             return;
         }
         flags = computer->plankFeatureFlags;
-        platform = hostPlatformOf(*computer);
+        platform = liveHostPlatformOf(*computer);
+        settled = livePlatformSettled(*computer);
         lease = computer->brokerLease;
         hostId = computer->brokerHostId;
         serverUuid = computer->serverUuid;
@@ -2009,7 +2062,11 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer, bool beforeSes
     }
 
     if (lease) {
-        saveCachedCaps(hostId, platform, flags);
+        // Only a settled answer is remembered: an empty capture list (the
+        // host's probe still running) must not record a Windows host as Linux.
+        if (settled) {
+            saveCachedCaps(hostId, platform, flags);
+        }
         if (source == 1 && !serverUuid.isEmpty()) {
             // Nothing explicit or inherited by name: the polled host uuid may
             // still identify a saved bookmark for this workstation.
@@ -2050,7 +2107,8 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer, bool beforeSes
         return;
     }
     const AutoChoice choice = computeAutoChoice(
-                hostPlatformOf(*computer), computer->plankFeatureFlags, prefProfile, prefCapture, 0,
+                hostPlatformOf(*computer), computer->plankFeatureFlags,
+                computer->serverCodecModeSupport, prefProfile, prefCapture, 0,
                 computer->plankAutoMask, computer->plankVideoProfile,
                 computer->plankCaptureSource, computer->plankVirtualMode1,
                 bitrateForProfile(computer->plankProfileBitratesKbps,
@@ -2072,6 +2130,7 @@ QString ComputerManager::autoPreviewSummary(NvComputer* computer)
     }
     return computeAutoChoice(
                 hostPlatformOf(*computer), computer->plankFeatureFlags,
+                computer->serverCodecModeSupport,
                 computer->plankAutoPreferredProfile, computer->plankAutoPreferredCapture, 0,
                 computer->plankAutoMask, computer->plankVideoProfile,
                 computer->plankCaptureSource, computer->plankVirtualMode1,
@@ -2087,12 +2146,13 @@ bool ComputerManager::advanceAutoSettings(NvComputer* computer)
     QWriteLocker lock(&computer->lock);
     if (computer->brokerRetired ||
             !(computer->plankAutoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) ||
-            computer->plankAutoAttempt >= 1) {
+            !PlankAutoPick::mayAdvance(computer->plankAutoAttempt)) {
         return false;
     }
     // Uses only the screen size cached on the UI thread.
     const AutoChoice choice = computeAutoChoice(
                 hostPlatformOf(*computer), computer->plankFeatureFlags,
+                computer->serverCodecModeSupport,
                 computer->plankAutoPreferredProfile, computer->plankAutoPreferredCapture,
                 computer->plankAutoAttempt + 1, computer->plankAutoMask,
                 computer->plankVideoProfile, computer->plankCaptureSource,
@@ -2114,8 +2174,21 @@ bool ComputerManager::advanceAutoSettings(NvComputer* computer)
     ++computer->plankAutoAttempt;
     computer->plankAutoRetryPending = true;
     applyAutoChoice(*computer, choice);
-    qInfo() << "PLANK host refused the stream settings; trying" << computer->plankAutoSummary;
+    qInfo() << "PLANK stream settings refused; Auto trying" << computer->plankAutoSummary;
     return true;
+}
+
+bool ComputerManager::hostPlatformKnown(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return true;
+    }
+    QReadLocker lock(&computer->lock);
+    if (!computer->brokerLease || computer->plankAutoMask == 0) {
+        return true;
+    }
+    return livePlatformSettled(*computer) ||
+            computer->brokerCachedPlatform != PlankAutoPick::PlatformUnknown;
 }
 
 void ComputerManager::rememberWorkingCombination(NvComputer* computer)

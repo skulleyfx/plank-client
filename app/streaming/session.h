@@ -263,6 +263,14 @@ private:
 
     bool validateLaunch();
 
+    // Remote access: the stream settings were refused, by the host (400) or
+    // by this Session before launch. With Auto on, moves to the next
+    // combination (bounded, see ComputerManager::advanceAutoSettings) and
+    // asks the UI to connect again; otherwise reports error with the
+    // workstation's settings button. Returns false (nothing emitted) for a
+    // bookmark that is not a broker lease.
+    bool refuseLeasedStreamSettings(const QString& error);
+
     void emitLaunchWarning(QString text);
 
     bool populateDecoderProperties();

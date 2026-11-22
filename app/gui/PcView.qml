@@ -85,12 +85,14 @@ CenteredGridView {
     // bookmark is not in the list, so it is addressed by the model's
     // brokerTargetIndex(); it may need a moment to answer its first poll.
     property int brokerWaitTicks: 0
+    property int brokerPlatformTicks: 0
     property string brokerWaitName: ""
 
     function connectBrokerHost(name)
     {
         brokerWaitName = name
         brokerWaitTicks = 0
+        brokerPlatformTicks = 0
         brokerConnectDialog.message = qsTr("Connecting to %1...").arg(name)
         brokerConnectDialog.open()
         brokerConnectTimer.restart()
@@ -117,6 +119,13 @@ CenteredGridView {
                 return
             }
             var state = computerModel.connectState(pcIndex)
+            // Auto ranks by host platform: give the host up to ~4 s (one more
+            // status poll) to finish describing itself (a Windows host lists
+            // its capture sources only after a background probe), then go on.
+            if (state >= 2 && !computerModel.hostPlatformKnown(pcIndex) &&
+                    ++brokerPlatformTicks <= 16) {
+                return
+            }
             if (state >= 2) {
                 brokerConnectTimer.stop()
                 brokerConnectDialog.close()

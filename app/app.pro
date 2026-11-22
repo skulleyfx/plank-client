@@ -168,6 +168,7 @@ HEADERS += \
     backend/computermanager.h \
     backend/relaywakeclient.h \
     backend/plankautotune.h \
+    backend/plankautopick.h \
     backend/plankbroker.h \
     backend/plankbrokerclient.h \
     backend/brokerdevicekey.h \

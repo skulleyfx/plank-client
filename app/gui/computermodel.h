@@ -54,6 +54,8 @@ public:
     // 0 not known yet, 1 offline, 2 online and signed out, 3 online and
     // signed in, -1 no such computer.
     Q_INVOKABLE int connectState(int computerIndex);
+    // Remote access: false while Auto cannot tell the host platform yet.
+    Q_INVOKABLE bool hostPlatformKnown(int computerIndex);
     Q_INVOKABLE void respondToAuthenticationTakeover(bool accepted);
     Q_INVOKABLE void respondToHostTrust(bool accepted);
     ~ComputerModel() override;

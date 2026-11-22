@@ -1540,7 +1540,9 @@ bool Session::initialize(IFFmpegRendererFactory* presenter)
                 m_PlankCaptureSource)) {
         const QString error = tr("The selected capture source and encoding profile are not compatible.");
         qCritical("%s", qPrintable(error));
-        emit displayLaunchError(error);
+        if (!refuseLeasedStreamSettings(error)) {
+            emit displayLaunchError(error);
+        }
         return false;
     }
     if (m_PlankCaptureSource == StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT &&
@@ -1550,7 +1552,9 @@ bool Session::initialize(IFFmpegRendererFactory* presenter)
              NvOutputTopology::NvfbcHevc10NvencFeature) == 0) {
         const QString error = tr("The host does not support NvFBC with the HEVC 10-bit NVENC profile.");
         qCritical("%s", qPrintable(error));
-        emit displayLaunchError(error);
+        if (!refuseLeasedStreamSettings(error)) {
+            emit displayLaunchError(error);
+        }
         return false;
     }
 
@@ -1651,12 +1655,39 @@ void Session::emitLaunchWarning(QString text)
     }
 }
 
+bool Session::refuseLeasedStreamSettings(const QString& error)
+{
+    bool leased;
+    QString hostId, hostName;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        leased = m_Computer->brokerLease;
+        hostId = m_Computer->brokerHostId;
+        hostName = m_Computer->name;
+    }
+    if (!leased) {
+        return false;
+    }
+    if (m_ComputerManager != nullptr && m_ComputerManager->advanceAutoSettings(m_Computer)) {
+        // No error dialog: the UI connects again with the next combination.
+        emit brokerAutoRetryRequested(hostName);
+        return true;
+    }
+    emit displayLaunchError(error);
+    emit brokerSettingsRejected(hostId);
+    return true;
+}
+
 bool Session::validateLaunch()
 {
     m_SupportedVideoFormats.removeByMask(
                 ~m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport));
     if (m_SupportedVideoFormats.isEmpty()) {
-        emit displayLaunchError(tr("The selected PLANK encoding profile is not supported by both this host and client."));
+        const QString error = tr("The selected PLANK encoding profile is not supported by both this host and client.");
+        qCritical("%s", qPrintable(error));
+        if (!refuseLeasedStreamSettings(error)) {
+            emit displayLaunchError(error);
+        }
         return false;
     }
 
@@ -1678,7 +1709,11 @@ bool Session::validateLaunch()
         }
     }
     if (m_SupportedVideoFormats.isEmpty()) {
-        emit displayLaunchError(decoderFailureMessage(selectedVideoFormat));
+        const QString error = decoderFailureMessage(selectedVideoFormat);
+        qCritical("%s", qPrintable(error));
+        if (!refuseLeasedStreamSettings(error)) {
+            emit displayLaunchError(error);
+        }
         return false;
     }
 
@@ -2338,25 +2373,16 @@ bool Session::startConnectionAsync(bool reconnecting,
                     QStringLiteral("Unsupported PLANK"))) {
             // The host does not take this capture/encoding combination.
             bool leased;
-            QString hostId, hostName;
             {
                 QReadLocker lock(&m_Computer->lock);
                 leased = m_Computer->brokerLease;
-                hostId = m_Computer->brokerHostId;
-                hostName = m_Computer->name;
             }
             if (leased) {
                 emit sessionCleanupWaitChanged(false, QString());
-                // With Auto, try the next best one once, as a new connect.
-                if (m_ComputerManager != nullptr &&
-                        m_ComputerManager->advanceAutoSettings(m_Computer)) {
-                    emit brokerAutoRetryRequested(hostName);
-                    return false;
-                }
-                emit displayLaunchError(
+                // With Auto, try the next best one, as a new connect.
+                refuseLeasedStreamSettings(
                             tr("This workstation doesn't support these stream settings. "
                                "Open its settings (\xE2\x9A\x99) and choose another encoding profile."));
-                emit brokerSettingsRejected(hostId);
                 return false;
             }
         }

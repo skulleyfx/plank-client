@@ -4,6 +4,7 @@
 #include <QImage>
 
 #include "plankbroker.h"
+#include "plankautopick.h"
 #include "brokersessionstore.h"
 #include "brokerlayout.h"
 
@@ -85,6 +86,9 @@ class TestPlankBroker : public QObject
     Q_OBJECT
 
 private slots:
+    void autoPickPlatformBeforeServerInfoSettles();
+    void autoPickServerCodecModes();
+    void autoPickFallbackIsBounded();
     void deviceProofMessageIsCanonical();
     void deviceKeyAndSignatureEncodings();
     void authenticatedReplyDeviceBound();
@@ -623,11 +627,11 @@ void TestPlankBroker::deviceKeyAndSignatureEncodings()
 void TestPlankBroker::authenticatedReplyDeviceBound()
 {
     const AuthReply bound = parseAuthReply(200,
-        "{\"state\":\"authenticated\",\"session_token\":\"abc\",\"expires_in\":432000,\"username\":\"carol\",\"device_bound\":true}");
+        "{\"state\":\"authenticated\",\"session_token\":\"abc\",\"expires_in\":432000,\"username\":\"artist1\",\"device_bound\":true}");
     QCOMPARE(bound.kind, ReplyKind::Authenticated);
     QVERIFY(bound.deviceBound);
     const AuthReply unbound = parseAuthReply(200,
-        "{\"state\":\"authenticated\",\"session_token\":\"abc\",\"expires_in\":3600,\"username\":\"carol\"}");
+        "{\"state\":\"authenticated\",\"session_token\":\"abc\",\"expires_in\":3600,\"username\":\"artist1\"}");
     QCOMPARE(unbound.kind, ReplyKind::Authenticated);
     QVERIFY(!unbound.deviceBound);
 }
@@ -639,7 +643,7 @@ void TestPlankBroker::sessionStoreRoundTrip()
     FakeProtector protector;
     const QStringList pins {QString(64, QLatin1Char('a')), QString(64, QLatin1Char('b'))};
     BrokerSessionStore::Saved saved;
-    saved.username = QStringLiteral("carol");
+    saved.username = QStringLiteral("artist1");
     saved.token = QStringLiteral("tok_ABC-123");
     saved.deviceBound = true;
     QVERIFY(BrokerSessionStore::saveTo(dir.path(), protector, QStringLiteral("Broker.Test:29000"), pins, saved));
@@ -673,7 +677,7 @@ void TestPlankBroker::sessionStoreRejectsOtherBrokerOrPins()
     FakeProtector protector;
     const QStringList pins {QString(64, QLatin1Char('a'))};
     BrokerSessionStore::Saved saved;
-    saved.username = QStringLiteral("carol");
+    saved.username = QStringLiteral("artist1");
     saved.token = QStringLiteral("tok");
     saved.deviceBound = true;
     BrokerSessionStore::Saved loaded;
@@ -706,7 +710,7 @@ void TestPlankBroker::sessionStoreFileHoldsNoPlaintext()
         bool unprotect(const QByteArray&, const QByteArray&, QByteArray&) override { return false; }
     } refuse;
     BrokerSessionStore::Saved saved;
-    saved.username = QStringLiteral("carol");
+    saved.username = QStringLiteral("artist1");
     saved.token = QStringLiteral("secrettoken");
     saved.deviceBound = true;
     QVERIFY(!BrokerSessionStore::saveTo(dir.path(), refuse, QStringLiteral("b.test:29000"),
@@ -722,7 +726,7 @@ void TestPlankBroker::sessionStoreClearOthers()
     FakeProtector protector;
     const QStringList pins {QString(64, QLatin1Char('a'))};
     BrokerSessionStore::Saved saved;
-    saved.username = QStringLiteral("carol");
+    saved.username = QStringLiteral("artist1");
     saved.token = QStringLiteral("tok");
     saved.deviceBound = true;
     QVERIFY(BrokerSessionStore::saveTo(dir.path(), protector, QStringLiteral("a.test:29000"), pins, saved));
@@ -916,6 +920,64 @@ void TestPlankBroker::layoutCorruptJson()
         "{\"folder\":\"y\",\"id\":\"F2\",\"hosts\":[\"d\"]},{\"id\":\"F3\",\"hosts\":\"zz\"},\"a\",\"b\"]}");
     QCOMPARE(describe(layout), QStringLiteral("a F1[b,c] d"));
     QCOMPARE(layout.items[1].name, QStringLiteral("Folder"));
+}
+
+void TestPlankBroker::autoPickPlatformBeforeServerInfoSettles()
+{
+    using namespace PlankAutoPick;
+    // No serverinfo yet: unknown, and nothing to rank by except the cache.
+    QVERIFY(!platformSettled(PlatformUnknown, QString()));
+    QCOMPARE(effectivePlatform(PlatformUnknown, QString(), PlatformUnknown), PlatformUnknown);
+    QCOMPARE(effectivePlatform(PlatformUnknown, QString(), PlatformWindows), PlatformWindows);
+    // A Windows host whose capture probe has not answered looks like Linux
+    // with no capture sources: the cached Windows answer wins.
+    QVERIFY(!platformSettled(PlatformLinux, QString()));
+    QVERIFY(!platformSettled(PlatformLinux, QStringLiteral(" ")));
+    QCOMPARE(effectivePlatform(PlatformLinux, QString(), PlatformWindows), PlatformWindows);
+    QCOMPARE(effectivePlatform(PlatformLinux, QString(), PlatformUnknown), PlatformLinux);
+    // Settled live answers always win over the cache.
+    QVERIFY(platformSettled(PlatformLinux, QStringLiteral("nvfbc,x11-native10")));
+    QCOMPARE(effectivePlatform(PlatformLinux, QStringLiteral("nvfbc"), PlatformWindows), PlatformLinux);
+    QVERIFY(platformSettled(PlatformWindows, QStringLiteral("nvfbc,ddup,wgc")));
+    QCOMPARE(effectivePlatform(PlatformWindows, QStringLiteral("nvfbc,ddup"), PlatformLinux), PlatformWindows);
+    QVERIFY(platformSettled(PlatformMac, QString()));
+    QCOMPARE(effectivePlatform(PlatformMac, QString(), PlatformWindows), PlatformMac);
+    // A garbage cached value is ignored.
+    QCOMPARE(effectivePlatform(PlatformUnknown, QString(), 7), PlatformUnknown);
+}
+
+void TestPlankBroker::autoPickServerCodecModes()
+{
+    using namespace PlankAutoPick;
+    const int h264High10_444 = 0x0008;  // VIDEO_FORMAT_H264_HIGH10_444
+    const int h264High8_444 = 0x0004;   // VIDEO_FORMAT_H264_HIGH8_444
+    const int hevcRext8_444 = 0x0400;   // VIDEO_FORMAT_H265_REXT8_444
+    // Not known yet: nothing is filtered.
+    QVERIFY(serverAdvertisesVideoFormat(0, h264High10_444));
+    // A Windows-style host: H.264 + H.264 8-bit 4:4:4 + HEVC + HEVC 8-bit 4:4:4
+    // (SCM_H264 | SCM_H264_HIGH8_444 | SCM_HEVC | SCM_HEVC_REXT8_444).
+    const int windows = 0x00000001 | 0x00040000 | 0x00000100 | 0x00080000;
+    QVERIFY(!serverAdvertisesVideoFormat(windows, h264High10_444));
+    QVERIFY(serverAdvertisesVideoFormat(windows, h264High8_444));
+    QVERIFY(serverAdvertisesVideoFormat(windows, hevcRext8_444));
+    // Feature-only bits (SCM_IDENTITY_GBR_444) advertise no format.
+    QVERIFY(!serverAdvertisesVideoFormat(0x00800000, h264High10_444));
+    // SCM_H264_HIGH10_444 advertises H.264 10-bit 4:4:4.
+    QVERIFY(serverAdvertisesVideoFormat(0x01000000 | 0x00800000, h264High10_444));
+}
+
+void TestPlankBroker::autoPickFallbackIsBounded()
+{
+    using namespace PlankAutoPick;
+    QVERIFY(mayAdvance(0));
+    int attempt = 0;
+    int fallbacks = 0;
+    while (mayAdvance(attempt) && fallbacks < 100) {
+        ++attempt;
+        ++fallbacks;
+    }
+    QCOMPARE(fallbacks, MaximumFallbacks);
+    QVERIFY(!mayAdvance(-1));
 }
 
 QTEST_APPLESS_MAIN(TestPlankBroker)

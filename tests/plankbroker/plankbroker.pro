@@ -6,6 +6,7 @@ SOURCES += test_plankbroker.cpp \
     ../../app/gui/brokerlayout.cpp
 
 HEADERS += ../../app/backend/plankbroker.h \
+    ../../app/backend/plankautopick.h \
     ../../app/backend/brokersessionstore.h \
     ../../app/gui/brokerlayout.h
 
