@@ -918,10 +918,8 @@ Item {
                     if (isFolder) {
                         return ""
                     }
+                    // The specs are on the tile itself (wrapped); no pop-up for them.
                     var parts = []
-                    if (specsLine !== "") {
-                        parts.push(specsLine)
-                    }
                     var use = brokerView.inUseTooltip(hostData)
                     if (use !== "") {
                         parts.push(use)
