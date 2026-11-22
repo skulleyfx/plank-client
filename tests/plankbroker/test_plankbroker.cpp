@@ -232,22 +232,22 @@ void TestPlankBroker::usernameRules()
 
 void TestPlankBroker::authDenied()
 {
-    QCOMPARE(parseAuthReply(200, R"({"state":"denied"})").kind, ReplyKind::Denied);
+    QCOMPARE(parseAuthReply(200, "{\"state\":\"denied\"}").kind, ReplyKind::Denied);
 }
 
 void TestPlankBroker::authRateLimited()
 {
-    const AuthReply reply = parseAuthReply(429, R"({"state":"denied","retry_after":17})");
+    const AuthReply reply = parseAuthReply(429, "{\"state\":\"denied\",\"retry_after\":17}");
     QCOMPARE(reply.kind, ReplyKind::RateLimited);
     QCOMPARE(reply.retryAfter, 17);
     QCOMPARE(parseAuthReply(429, "oops").retryAfter, DefaultRetryAfterSeconds);
-    QCOMPARE(parseAuthReply(429, R"({"retry_after":999999})").retryAfter, MaximumRetryAfterSeconds);
+    QCOMPARE(parseAuthReply(429, "{\"retry_after\":999999}").retryAfter, MaximumRetryAfterSeconds);
 }
 
 void TestPlankBroker::authChallengePasswordOnly()
 {
     const AuthReply reply = parseAuthReply(200,
-        R"({"state":"challenge","conversation_id":"abc123","prompts":[{"id":"password","style":"secret","text":"Password"}]})");
+        "{\"state\":\"challenge\",\"conversation_id\":\"abc123\",\"prompts\":[{\"id\":\"password\",\"style\":\"secret\",\"text\":\"Password\"}]}");
     QCOMPARE(reply.kind, ReplyKind::Challenge);
     QCOMPARE(reply.conversationId, QStringLiteral("abc123"));
     QCOMPARE(reply.prompts.size(), 1);
@@ -257,7 +257,7 @@ void TestPlankBroker::authChallengePasswordOnly()
 void TestPlankBroker::authAuthenticated()
 {
     const AuthReply reply = parseAuthReply(200,
-        R"({"state":"authenticated","session_token":"tok123","expires_in":900,"username":"alice","device_bound":true})");
+        "{\"state\":\"authenticated\",\"session_token\":\"tok123\",\"expires_in\":900,\"username\":\"alice\",\"device_bound\":true}");
     QCOMPARE(reply.kind, ReplyKind::Authenticated);
     QCOMPARE(reply.sessionToken, QStringLiteral("tok123"));
     QCOMPARE(reply.expiresIn, 900);
@@ -268,10 +268,10 @@ void TestPlankBroker::authMalformed()
 {
     QCOMPARE(parseAuthReply(500, "{}").kind, ReplyKind::Malformed);
     QCOMPARE(parseAuthReply(200, "not json").kind, ReplyKind::Malformed);
-    QCOMPARE(parseAuthReply(200, R"({"state":"weird"})").kind, ReplyKind::Malformed);
-    QCOMPARE(parseAuthReply(200, R"({"state":"authenticated","session_token":"has space","username":"a"})").kind,
+    QCOMPARE(parseAuthReply(200, "{\"state\":\"weird\"}").kind, ReplyKind::Malformed);
+    QCOMPARE(parseAuthReply(200, "{\"state\":\"authenticated\",\"session_token\":\"has space\",\"username\":\"a\"}").kind,
              ReplyKind::Malformed);
-    QCOMPARE(parseAuthReply(200, R"({"state":"challenge","conversation_id":"x","prompts":[]})").kind,
+    QCOMPARE(parseAuthReply(200, "{\"state\":\"challenge\",\"conversation_id\":\"x\",\"prompts\":[]}").kind,
              ReplyKind::Malformed);
 }
 
@@ -305,7 +305,7 @@ void TestPlankBroker::extraPromptIsUnsupported()
 
     // A challenge with an unknown style still parses (so it can be reported clearly).
     const AuthReply reply = parseAuthReply(200,
-        R"({"state":"challenge","conversation_id":"c","prompts":[{"id":"x","style":"hardware_key","text":"Touch"}]})");
+        "{\"state\":\"challenge\",\"conversation_id\":\"c\",\"prompts\":[{\"id\":\"x\",\"style\":\"hardware_key\",\"text\":\"Touch\"}]}");
     QCOMPARE(reply.kind, ReplyKind::Challenge);
     QCOMPARE(buildPasswordResponses(reply.prompts, QStringLiteral("pw"), responses), BuildResult::UnsupportedPrompt);
 }
@@ -313,11 +313,11 @@ void TestPlankBroker::extraPromptIsUnsupported()
 void TestPlankBroker::hostsParsing()
 {
     QVector<Host> hosts;
-    const QByteArray body = R"({"hosts":[)"
-        R"({"id":"ws1.example.org","name":"Flame 1","online":true,"busy":false,"in_use_by":null,)"
-         R"("connected_users":[],"connectable":true,"reason":null},)"
-        R"({"id":"ws2.example.org","name":null,"online":false,"busy":null,"in_use_by":"bob",)"
-         R"("connected_users":["bob"],"connectable":false,"reason":"offline"}]})";
+    const QByteArray body = "{\"hosts\":["
+        "{\"id\":\"ws1.example.org\",\"name\":\"Flame 1\",\"online\":true,\"busy\":false,\"in_use_by\":null,"
+         "\"connected_users\":[],\"connectable\":true,\"reason\":null},"
+        "{\"id\":\"ws2.example.org\",\"name\":null,\"online\":false,\"busy\":null,\"in_use_by\":\"bob\","
+         "\"connected_users\":[\"bob\"],\"connectable\":false,\"reason\":\"offline\"}]}";
     QVERIFY(parseHosts(body, hosts));
     QCOMPARE(hosts.size(), 2);
     QCOMPARE(hosts.at(0).name, QStringLiteral("Flame 1"));
@@ -327,17 +327,17 @@ void TestPlankBroker::hostsParsing()
     QVERIFY(!hosts.at(1).online);
     QCOMPARE(hosts.at(1).inUseBy, QStringLiteral("bob"));
     QCOMPARE(hosts.at(1).reason, QStringLiteral("offline"));
-    QVERIFY(parseHosts(R"({"hosts":[]})", hosts));
+    QVERIFY(parseHosts("{\"hosts\":[]}", hosts));
     QVERIFY(hosts.isEmpty());
 }
 
 void TestPlankBroker::hostsSpecs()
 {
     QVector<Host> hosts;
-    const QByteArray body = R"({"hosts":[)"
-        R"({"id":"ws1.example.org","online":true,"connectable":true,"specs":"  Ryzen 9 7950X | 128 GB  "},)"
-        R"({"id":"ws2.example.org","online":true,"connectable":true,"specs":null},)"
-        R"({"id":"ws3.example.org","online":true,"connectable":true}]})";
+    const QByteArray body = "{\"hosts\":["
+        "{\"id\":\"ws1.example.org\",\"online\":true,\"connectable\":true,\"specs\":\"  Ryzen 9 7950X | 128 GB  \"},"
+        "{\"id\":\"ws2.example.org\",\"online\":true,\"connectable\":true,\"specs\":null},"
+        "{\"id\":\"ws3.example.org\",\"online\":true,\"connectable\":true}]}";
     QVERIFY(parseHosts(body, hosts));
     QCOMPARE(hosts.size(), 3);
     QCOMPARE(hosts.at(0).specs, QStringLiteral("Ryzen 9 7950X | 128 GB"));
@@ -345,15 +345,15 @@ void TestPlankBroker::hostsSpecs()
     QVERIFY(hosts.at(2).specs.isEmpty());
     // Wrong types, control characters and over-long labels are ignored: the
     // list is still accepted, with empty specs.
-    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":5}]})", hosts));
+    QVERIFY(parseHosts("{\"hosts\":[{\"id\":\"ws1\",\"online\":true,\"connectable\":true,\"specs\":5}]}", hosts));
     QCOMPARE(hosts.size(), 1);
     QVERIFY(hosts.at(0).specs.isEmpty());
-    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":["x"]}]})", hosts));
+    QVERIFY(parseHosts("{\"hosts\":[{\"id\":\"ws1\",\"online\":true,\"connectable\":true,\"specs\":[\"x\"]}]}", hosts));
     QVERIFY(hosts.at(0).specs.isEmpty());
-    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":"a\u0007b"}]})", hosts));
+    QVERIFY(parseHosts("{\"hosts\":[{\"id\":\"ws1\",\"online\":true,\"connectable\":true,\"specs\":\"a\\u0007b\"}]}", hosts));
     QVERIFY(hosts.at(0).specs.isEmpty());
-    const QByteArray longBody = QByteArray(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":")") +
-                                QByteArray(201, 'x') + R"("}]})";
+    const QByteArray longBody = QByteArray("{\"hosts\":[{\"id\":\"ws1\",\"online\":true,\"connectable\":true,\"specs\":\"") +
+                                QByteArray(201, 'x') + "\"}]}";
     QVERIFY(parseHosts(longBody, hosts));
     QCOMPARE(hosts.size(), 1);
     QVERIFY(hosts.at(0).specs.isEmpty());
@@ -362,9 +362,9 @@ void TestPlankBroker::hostsSpecs()
 void TestPlankBroker::hostsRejectsBadEntry()
 {
     QVector<Host> hosts;
-    QVERIFY(!parseHosts(R"({"hosts":[{"id":"../x","online":true,"connectable":true}]})", hosts));
-    QVERIFY(!parseHosts(R"({"hosts":[{"id":"ws1","online":"yes","connectable":true}]})", hosts));
-    QVERIFY(!parseHosts(R"({"hosts":"nope"})", hosts));
+    QVERIFY(!parseHosts("{\"hosts\":[{\"id\":\"../x\",\"online\":true,\"connectable\":true}]}", hosts));
+    QVERIFY(!parseHosts("{\"hosts\":[{\"id\":\"ws1\",\"online\":\"yes\",\"connectable\":true}]}", hosts));
+    QVERIFY(!parseHosts("{\"hosts\":\"nope\"}", hosts));
     QVERIFY(!parseHosts("[]", hosts));
     QVERIFY(hosts.isEmpty());
 }
@@ -372,8 +372,8 @@ void TestPlankBroker::hostsRejectsBadEntry()
 void TestPlankBroker::leaseAdmissionNone()
 {
     Lease lease;
-    const QByteArray body = QByteArray(R"({"route":"relay","endpoint":"relay.example.org","port":29017,)"
-        R"("host_cert_sha256":")") + QByteArray(64, 'a') + R"(","username":"alice","gssapi_token":"","expires_in":30})";
+    const QByteArray body = QByteArray("{\"route\":\"relay\",\"endpoint\":\"relay.example.org\",\"port\":29017,"
+        "\"host_cert_sha256\":\"") + QByteArray(64, 'a') + "\",\"username\":\"alice\",\"gssapi_token\":\"\",\"expires_in\":30}";
     QVERIFY(parseLease(body, lease));
     QCOMPARE(lease.route, Route::Relay);
     QCOMPARE(lease.endpoint, QStringLiteral("relay.example.org"));
@@ -386,12 +386,12 @@ void TestPlankBroker::leaseWithTokenFlagged()
 {
     Lease lease;
     const QByteArray cert(64, 'b');
-    QVERIFY(parseLease(QByteArray(R"({"endpoint":"203.0.113.9","port":29001,"host_cert_sha256":")") + cert +
-                       R"(","username":"alice","gssapi_token":"YWJj","expires_in":30})", lease));
+    QVERIFY(parseLease(QByteArray("{\"endpoint\":\"203.0.113.9\",\"port\":29001,\"host_cert_sha256\":\"") + cert +
+                       "\",\"username\":\"alice\",\"gssapi_token\":\"YWJj\",\"expires_in\":30}", lease));
     QVERIFY(lease.admissionRequired);
-    QVERIFY(parseLease(QByteArray(R"({"endpoint":"203.0.113.9","port":29001,"host_cert_sha256":")") + cert +
-                       R"(","username":"alice","gssapi_token":"","auth_method":"broker_capability",)"
-                          R"("broker_token":"v1.a.b","local_username":"x","expires_in":30})", lease));
+    QVERIFY(parseLease(QByteArray("{\"endpoint\":\"203.0.113.9\",\"port\":29001,\"host_cert_sha256\":\"") + cert +
+                       "\",\"username\":\"alice\",\"gssapi_token\":\"\",\"auth_method\":\"broker_capability\","
+                          "\"broker_token\":\"v1.a.b\",\"local_username\":\"x\",\"expires_in\":30}", lease));
     QVERIFY(lease.admissionRequired);
 }
 
@@ -399,9 +399,9 @@ void TestPlankBroker::leaseHostLoginAccepted()
 {
     // What the broker sends for admission none.
     Lease lease;
-    QVERIFY(parseLease(QByteArray(R"({"route":"relay","endpoint":"relay.example.org","port":29017,"host_cert_sha256":")") +
+    QVERIFY(parseLease(QByteArray("{\"route\":\"relay\",\"endpoint\":\"relay.example.org\",\"port\":29017,\"host_cert_sha256\":\"") +
                        QByteArray(64, 'a') +
-                       R"(","username":"alice","gssapi_token":"","auth_method":"host_login","expires_in":30})", lease));
+                       "\",\"username\":\"alice\",\"gssapi_token\":\"\",\"auth_method\":\"host_login\",\"expires_in\":30}", lease));
     QVERIFY(!lease.admissionRequired);
     QCOMPARE(int(lease.port), 29017);
     QCOMPARE(lease.hostCertSha256, QString(64, QLatin1Char('a')));
@@ -410,39 +410,39 @@ void TestPlankBroker::leaseHostLoginAccepted()
 void TestPlankBroker::leaseHostLoginWithTokenRefused()
 {
     Lease lease;
-    QVERIFY(parseLease(QByteArray(R"({"endpoint":"relay.example.org","port":29017,"host_cert_sha256":")") +
+    QVERIFY(parseLease(QByteArray("{\"endpoint\":\"relay.example.org\",\"port\":29017,\"host_cert_sha256\":\"") +
                        QByteArray(64, 'a') +
-                       R"(","username":"alice","gssapi_token":"YWJj","auth_method":"host_login","expires_in":30})", lease));
+                       "\",\"username\":\"alice\",\"gssapi_token\":\"YWJj\",\"auth_method\":\"host_login\",\"expires_in\":30}", lease));
     QVERIFY(lease.admissionRequired);
 }
 
 void TestPlankBroker::leaseOtherAdmissionFieldsRefused()
 {
     Lease lease;
-    const QByteArray head = QByteArray(R"({"endpoint":"relay.example.org","port":29017,"host_cert_sha256":")") +
-            QByteArray(64, 'a') + R"(","username":"alice","gssapi_token":"")";
-    QVERIFY(parseLease(head + R"(,"auth_method":"gssapi"})", lease));
+    const QByteArray head = QByteArray("{\"endpoint\":\"relay.example.org\",\"port\":29017,\"host_cert_sha256\":\"") +
+            QByteArray(64, 'a') + "\",\"username\":\"alice\",\"gssapi_token\":\"\"";
+    QVERIFY(parseLease(head + ",\"auth_method\":\"gssapi\"}", lease));
     QVERIFY(lease.admissionRequired);
-    QVERIFY(parseLease(head + R"(,"auth_method":"broker_capability"})", lease));
+    QVERIFY(parseLease(head + ",\"auth_method\":\"broker_capability\"}", lease));
     QVERIFY(lease.admissionRequired);
-    QVERIFY(parseLease(head + R"(,"auth_method":"something_new"})", lease));
+    QVERIFY(parseLease(head + ",\"auth_method\":\"something_new\"}", lease));
     QVERIFY(lease.admissionRequired);
-    QVERIFY(parseLease(head + R"(,"auth_method":"host_login","local_username":"x"})", lease));
+    QVERIFY(parseLease(head + ",\"auth_method\":\"host_login\",\"local_username\":\"x\"}", lease));
     QVERIFY(lease.admissionRequired);
-    QVERIFY(parseLease(head + R"(,"auth_method":"host_login","broker_token":"v1.a.b"})", lease));
+    QVERIFY(parseLease(head + ",\"auth_method\":\"host_login\",\"broker_token\":\"v1.a.b\"}", lease));
     QVERIFY(lease.admissionRequired);
     // Null members count as absent.
-    QVERIFY(parseLease(head + R"(,"auth_method":null,"broker_token":null,"local_username":null})", lease));
+    QVERIFY(parseLease(head + ",\"auth_method\":null,\"broker_token\":null,\"local_username\":null}", lease));
     QVERIFY(!lease.admissionRequired);
     // Wrong types are malformed.
-    QVERIFY(!parseLease(head + R"(,"auth_method":5})", lease));
+    QVERIFY(!parseLease(head + ",\"auth_method\":5}", lease));
 }
 
 void TestPlankBroker::leaseDirectRoute()
 {
     Lease lease;
-    QVERIFY(parseLease(QByteArray(R"({"route":"direct","endpoint":"10.0.0.5","port":28989,"host_cert_sha256":")") +
-                       QByteArray(64, 'c') + R"(","username":"alice","gssapi_token":""})", lease));
+    QVERIFY(parseLease(QByteArray("{\"route\":\"direct\",\"endpoint\":\"10.0.0.5\",\"port\":28989,\"host_cert_sha256\":\"") +
+                       QByteArray(64, 'c') + "\",\"username\":\"alice\",\"gssapi_token\":\"\"}", lease));
     QCOMPARE(lease.route, Route::Direct);
     QCOMPARE(lease.expiresIn, DefaultLeaseSeconds);
 }
@@ -451,13 +451,13 @@ void TestPlankBroker::leaseRejectsBadFields()
 {
     Lease lease;
     const QByteArray cert(64, 'a');
-    const QByteArray tail = R"(,"username":"alice","gssapi_token":""})";
-    QVERIFY(!parseLease(QByteArray(R"({"endpoint":"bad host","port":1,"host_cert_sha256":")") + cert + "\"" + tail, lease));
-    QVERIFY(!parseLease(QByteArray(R"({"endpoint":"a.b","port":0,"host_cert_sha256":")") + cert + "\"" + tail, lease));
-    QVERIFY(!parseLease(QByteArray(R"({"endpoint":"a.b","port":70000,"host_cert_sha256":")") + cert + "\"" + tail, lease));
-    QVERIFY(!parseLease(QByteArray(R"({"endpoint":"a.b","port":1.5,"host_cert_sha256":")") + cert + "\"" + tail, lease));
-    QVERIFY(!parseLease(QByteArray(R"({"endpoint":"a.b","port":1,"host_cert_sha256":"short")") + tail, lease));
-    QVERIFY(!parseLease(QByteArray(R"({"route":"teleport","endpoint":"a.b","port":1,"host_cert_sha256":")") + cert + "\"" + tail, lease));
+    const QByteArray tail = ",\"username\":\"alice\",\"gssapi_token\":\"\"}";
+    QVERIFY(!parseLease(QByteArray("{\"endpoint\":\"bad host\",\"port\":1,\"host_cert_sha256\":\"") + cert + "\"" + tail, lease));
+    QVERIFY(!parseLease(QByteArray("{\"endpoint\":\"a.b\",\"port\":0,\"host_cert_sha256\":\"") + cert + "\"" + tail, lease));
+    QVERIFY(!parseLease(QByteArray("{\"endpoint\":\"a.b\",\"port\":70000,\"host_cert_sha256\":\"") + cert + "\"" + tail, lease));
+    QVERIFY(!parseLease(QByteArray("{\"endpoint\":\"a.b\",\"port\":1.5,\"host_cert_sha256\":\"") + cert + "\"" + tail, lease));
+    QVERIFY(!parseLease(QByteArray("{\"endpoint\":\"a.b\",\"port\":1,\"host_cert_sha256\":\"short\"") + tail, lease));
+    QVERIFY(!parseLease(QByteArray("{\"route\":\"teleport\",\"endpoint\":\"a.b\",\"port\":1,\"host_cert_sha256\":\"") + cert + "\"" + tail, lease));
     QVERIFY(!parseLease("[]", lease));
     QCOMPARE(int(lease.port), 0);
 }
@@ -465,10 +465,10 @@ void TestPlankBroker::leaseRejectsBadFields()
 void TestPlankBroker::keepaliveParsing()
 {
     int expires = -1;
-    QVERIFY(parseKeepalive(R"({"state":"ok","expires_in":45})", expires));
+    QVERIFY(parseKeepalive("{\"state\":\"ok\",\"expires_in\":45}", expires));
     QCOMPARE(expires, 45);
-    QVERIFY(!parseKeepalive(R"({"state":"no_lease"})", expires));
-    QVERIFY(!parseKeepalive(R"({"state":"ok","expires_in":0})", expires));
+    QVERIFY(!parseKeepalive("{\"state\":\"no_lease\"}", expires));
+    QVERIFY(!parseKeepalive("{\"state\":\"ok\",\"expires_in\":0}", expires));
     QCOMPARE(expires, 0);
 }
 
@@ -481,9 +481,9 @@ void TestPlankBroker::bearerStatus()
     QCOMPARE(classifyBearerStatus(403), BearerStatus::Denied);
     QCOMPARE(classifyBearerStatus(404), BearerStatus::Denied);
     QCOMPARE(classifyBearerStatus(503), BearerStatus::Malformed);
-    QVERIFY(isTransientOfflineResponse(409, R"({"state":"unavailable","reason":"offline"})"));
-    QVERIFY(!isTransientOfflineResponse(409, R"({"state":"unavailable","reason":"certificate changed"})"));
-    QVERIFY(!isTransientOfflineResponse(403, R"({"state":"unavailable","reason":"offline"})"));
+    QVERIFY(isTransientOfflineResponse(409, "{\"state\":\"unavailable\",\"reason\":\"offline\"}"));
+    QVERIFY(!isTransientOfflineResponse(409, "{\"state\":\"unavailable\",\"reason\":\"certificate changed\"}"));
+    QVERIFY(!isTransientOfflineResponse(403, "{\"state\":\"unavailable\",\"reason\":\"offline\"}"));
 }
 
 void TestPlankBroker::hostPath()
@@ -516,7 +516,7 @@ void TestPlankBroker::keepaliveSchedule()
 
 void TestPlankBroker::hostImageSha()
 {
-    const QByteArray head = R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"image_sha256":")";
+    const QByteArray head = "{\"hosts\":[{\"id\":\"ws1\",\"online\":true,\"connectable\":true,\"image_sha256\":\"";
     QVector<Host> hosts;
     QVERIFY(parseHosts(head + QByteArray(64, 'a') + "\"}]}", hosts));
     QCOMPARE(hosts.first().imageSha256, QString(64, QLatin1Char('a')));
@@ -525,10 +525,10 @@ void TestPlankBroker::hostImageSha()
     QVERIFY(hosts.first().imageSha256.isEmpty());
     QVERIFY(parseHosts(head + QByteArray(64, 'A') + "\"}]}", hosts));
     QVERIFY(hosts.first().imageSha256.isEmpty());
-    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"image_sha256":5}]})", hosts));
+    QVERIFY(parseHosts("{\"hosts\":[{\"id\":\"ws1\",\"online\":true,\"connectable\":true,\"image_sha256\":5}]}", hosts));
     QVERIFY(hosts.first().imageSha256.isEmpty());
     // Older brokers: no field.
-    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true}]})", hosts));
+    QVERIFY(parseHosts("{\"hosts\":[{\"id\":\"ws1\",\"online\":true,\"connectable\":true}]}", hosts));
     QVERIFY(hosts.first().imageSha256.isEmpty());
 }
 
@@ -565,9 +565,9 @@ void TestPlankBroker::hostImageVerification()
     QVERIFY(!parseHostImage(imageReply(huge, shaOf(huge)), shaOf(huge), out));
 
     // Malformed base64 / missing members.
-    QVERIFY(!parseHostImage(QByteArray(R"({"type":"image/png","sha256":")") + sha.toLatin1() +
-                            R"(","data":"***"})", sha, out));
-    QVERIFY(!parseHostImage(R"({"type":"image/png"})", sha, out));
+    QVERIFY(!parseHostImage(QByteArray("{\"type\":\"image/png\",\"sha256\":\"") + sha.toLatin1() +
+                            "\",\"data\":\"***\"}", sha, out));
+    QVERIFY(!parseHostImage("{\"type\":\"image/png\"}", sha, out));
     QVERIFY(!parseHostImage("[]", sha, out));
 }
 
@@ -623,11 +623,11 @@ void TestPlankBroker::deviceKeyAndSignatureEncodings()
 void TestPlankBroker::authenticatedReplyDeviceBound()
 {
     const AuthReply bound = parseAuthReply(200,
-        R"({"state":"authenticated","session_token":"abc","expires_in":432000,"username":"carol","device_bound":true})");
+        "{\"state\":\"authenticated\",\"session_token\":\"abc\",\"expires_in\":432000,\"username\":\"carol\",\"device_bound\":true}");
     QCOMPARE(bound.kind, ReplyKind::Authenticated);
     QVERIFY(bound.deviceBound);
     const AuthReply unbound = parseAuthReply(200,
-        R"({"state":"authenticated","session_token":"abc","expires_in":3600,"username":"carol"})");
+        "{\"state\":\"authenticated\",\"session_token\":\"abc\",\"expires_in\":3600,\"username\":\"carol\"}");
     QCOMPARE(unbound.kind, ReplyKind::Authenticated);
     QVERIFY(!unbound.deviceBound);
 }
