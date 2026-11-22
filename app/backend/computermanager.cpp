@@ -4,6 +4,11 @@
 #include "settings/plankclientpolicy.h"
 
 #include <Limelight.h>
+#include <QDateTime>
+#include <QHostAddress>
+#include <QSettings>
+#include <QSize>
+#include <QUrl>
 #include <QtEndian>
 
 #include <QThread>
@@ -18,6 +23,7 @@
 #endif
 
 #include <utility>
+#include <atomic>
 #include <limits>
 
 #define SER_HOSTS "hosts"
@@ -97,6 +103,491 @@ bool parseProfileBitrates(const QVariantList& values,
     return StreamingPreferences::plankProfileBitratesFromVariantList(
                 values, profileBitratesKbps);
 }
+
+// ---- Remote access: Auto, inheritance and per-workstation settings ----
+//
+// Mapped onto this Client line's model: a bookmark holds one capture source
+// and one encoding profile (plankprofiles.h catalog), plus layout, virtual
+// modes, scaling, client displays and per-profile bitrates. Hosts do not
+// advertise their encoding modes or capture sources here, so Auto ranks the
+// catalog by host platform (NvOutputTopology::hostPlatform: Linux or macOS)
+// and lets the host refuse (HTTP 400) to move on to the next combination.
+
+// Host ids are case-insensitive as settings keys.
+QString brokerEncoded(const QString& hostId)
+{
+    return QString::fromLatin1(QUrl::toPercentEncoding(hostId.toLower()));
+}
+
+// Primary-screen size, refreshed on the UI thread (QGuiApplication must not
+// be asked from the session thread).
+std::atomic<int> g_screenWidth{2560};
+std::atomic<int> g_screenHeight{1440};
+
+void refreshScreenPixels()
+{
+    if (QScreen* screen = QGuiApplication::primaryScreen()) {
+        const qreal ratio = screen->devicePixelRatio();
+        g_screenWidth.store(qRound(screen->size().width() * ratio));
+        g_screenHeight.store(qRound(screen->size().height() * ratio));
+    }
+}
+
+bool brokerHostIdUsable(const QString& hostId)
+{
+    return !hostId.isEmpty() && hostId.size() <= 253;
+}
+
+QString normalizeHostName(QString name)
+{
+    name = name.trimmed().toLower();
+    while (name.endsWith(QLatin1Char('.'))) {
+        name.chop(1);
+    }
+    return name;
+}
+
+bool isIpLiteral(const QString& name)
+{
+    return !QHostAddress(name).isNull();
+}
+
+// Same workstation by name: equal FQDN/host name, or equal short name when
+// neither side is an IP address. Case-insensitive.
+bool hostNamesMatch(const QStringList& left, const QStringList& right)
+{
+    for (const QString& l : left) {
+        const QString a = normalizeHostName(l);
+        if (a.isEmpty()) continue;
+        for (const QString& r : right) {
+            const QString b = normalizeHostName(r);
+            if (b.isEmpty()) continue;
+            if (a == b) return true;
+            if (!isIpLiteral(a) && !isIpLiteral(b) &&
+                    a.section(QLatin1Char('.'), 0, 0) == b.section(QLatin1Char('.'), 0, 0)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+constexpr int HostPlatformUnknown = 0;
+constexpr int HostPlatformLinux = 1;
+constexpr int HostPlatformMac = 2;
+
+// The host layout a capture source accepts: ScreenCaptureKit only knows
+// Match Client and its fixed virtual display ("fixed"); the others never
+// use "fixed".
+QString layoutForCapture(const QString& layout, int capture)
+{
+    if (capture == StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
+        return layout == NvOutputTopology::MatchClientHostLayout ?
+                    layout : QStringLiteral("fixed");
+    }
+    return layout == QLatin1String("fixed") ?
+                QString::fromLatin1(NvOutputTopology::MatchClientHostLayout) : layout;
+}
+
+struct StreamBundle
+{
+    // Defaults are those of a new bookmark on this line.
+    QString scaling = QString::fromLatin1(NvOutputTopology::NativeScalingMode);
+    QString layout = QString::fromLatin1(NvOutputTopology::MatchClientHostLayout);
+    QString vm1 = QStringLiteral("3840x2160");
+    QString vm2 = QStringLiteral("1280x2160");
+    int profile = StreamingPreferences::PLANK_PROFILE_H264_10BIT_444;
+    int capture = StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT;
+    QVector<int> bitrates = StreamingPreferences::plankDefaultProfileBitrates();
+    int autoMask = NvComputer::AUTO_ALL;
+    QString clientDisplays = QStringLiteral("current");
+    QString importedFrom; // uuid of the saved bookmark these came from
+};
+
+// Caller holds c.lock.
+StreamBundle bundleFromComputer(const NvComputer& c)
+{
+    StreamBundle b;
+    b.scaling = c.plankScalingMode;
+    b.layout = c.plankHostLayout;
+    b.vm1 = c.plankVirtualMode1;
+    b.vm2 = c.plankVirtualMode2;
+    b.profile = c.plankVideoProfile;
+    b.capture = c.plankCaptureSource;
+    b.bitrates = c.plankProfileBitratesKbps;
+    b.autoMask = c.plankAutoMask;
+    b.clientDisplays = c.plankClientDisplays;
+    b.importedFrom = c.uuid;
+    return b;
+}
+
+void applyBundle(NvComputer* computer, const StreamBundle& b)
+{
+    QWriteLocker lock(&computer->lock);
+    computer->plankScalingMode = b.scaling;
+    computer->plankHostLayout = b.layout;
+    computer->plankVirtualMode1 = b.vm1;
+    computer->plankVirtualMode2 = b.vm2;
+    computer->plankVideoProfile = b.profile;
+    computer->plankCaptureSource = b.capture;
+    computer->plankProfileBitratesKbps = b.bitrates;
+    computer->plankAutoMask = b.autoMask;
+    computer->plankClientDisplays = b.clientDisplays;
+}
+
+bool bundleValid(const StreamBundle& b)
+{
+    return (b.scaling == NvOutputTopology::NativeScalingMode ||
+            b.scaling == NvOutputTopology::ScaledSpanMode) &&
+           (b.layout == NvOutputTopology::MatchClientHostLayout ||
+            b.layout == NvOutputTopology::PhysicalHostLayout ||
+            b.layout == NvOutputTopology::SingleHostLayout ||
+            b.layout == NvOutputTopology::DualHorizontalHostLayout ||
+            (b.layout == QLatin1String("fixed") &&
+             b.capture == StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT)) &&
+           NvOutputTopology::qualifiedVirtualModes().contains(b.vm1) &&
+           NvOutputTopology::qualifiedVirtualModes().contains(b.vm2) &&
+           StreamingPreferences::isPlankProfileValidForCaptureSource(b.profile, b.capture) &&
+           virtualModesValidForProfile(b.layout, b.vm1, b.vm2, b.profile) &&
+           ClientDisplays::validChoice(b.clientDisplays) &&
+           (b.autoMask & ~NvComputer::AUTO_ALL) == 0;
+}
+
+QString brokerSettingsPrefix(const QString& hostId)
+{
+    return QStringLiteral("broker-host-settings/") + brokerEncoded(hostId) + QLatin1Char('/');
+}
+
+bool loadExplicitBundle(const QString& hostId, StreamBundle& out)
+{
+    if (!brokerHostIdUsable(hostId)) return false;
+    QSettings settings;
+    const QString prefix = brokerSettingsPrefix(hostId);
+    if (!settings.contains(prefix + QStringLiteral("profile"))) return false;
+    StreamBundle b;
+    b.scaling = settings.value(prefix + QStringLiteral("scaling")).toString();
+    b.layout = settings.value(prefix + QStringLiteral("layout")).toString();
+    b.vm1 = settings.value(prefix + QStringLiteral("vm1")).toString();
+    b.vm2 = settings.value(prefix + QStringLiteral("vm2")).toString();
+    b.profile = settings.value(prefix + QStringLiteral("profile"), -1).toInt();
+    b.capture = settings.value(prefix + QStringLiteral("capture"), -1).toInt();
+    b.autoMask = settings.value(prefix + QStringLiteral("auto-mask"), NvComputer::AUTO_ALL).toInt();
+    b.clientDisplays = settings.value(prefix + QStringLiteral("client-displays"),
+                                      QStringLiteral("current")).toString();
+    if (!StreamingPreferences::plankProfileBitratesFromVariantList(
+                settings.value(prefix + QStringLiteral("bitrates")).toList(), b.bitrates) ||
+            !bundleValid(b)) {
+        return false;
+    }
+    out = b;
+    return true;
+}
+
+void writeExplicitBundle(const QString& hostId, const StreamBundle& b)
+{
+    QSettings settings;
+    const QString prefix = brokerSettingsPrefix(hostId);
+    settings.setValue(prefix + QStringLiteral("scaling"), b.scaling);
+    settings.setValue(prefix + QStringLiteral("layout"), b.layout);
+    settings.setValue(prefix + QStringLiteral("vm1"), b.vm1);
+    settings.setValue(prefix + QStringLiteral("vm2"), b.vm2);
+    settings.setValue(prefix + QStringLiteral("profile"), b.profile);
+    settings.setValue(prefix + QStringLiteral("capture"), b.capture);
+    settings.setValue(prefix + QStringLiteral("auto-mask"), b.autoMask);
+    settings.setValue(prefix + QStringLiteral("client-displays"), b.clientDisplays);
+    settings.setValue(prefix + QStringLiteral("bitrates"),
+                      StreamingPreferences::plankProfileBitratesToVariantList(b.bitrates));
+}
+
+// One-time import of a saved bookmark's settings into the broker entry, so
+// they stay with it when the bookmark is deleted. Only when the broker host
+// has no explicit settings yet. Saved bookmarks on this line have Auto mask
+// 0: every imported setting stays manual, exactly as the bookmark had it.
+void importBundleOnce(const QString& hostId, const StreamBundle& saved)
+{
+    if (!brokerHostIdUsable(hostId)) return;
+    StreamBundle existing;
+    if (loadExplicitBundle(hostId, existing)) return;
+    if (!bundleValid(saved)) return;
+    writeExplicitBundle(hostId, saved);
+    QSettings settings;
+    const QString prefix = brokerSettingsPrefix(hostId);
+    settings.setValue(prefix + QStringLiteral("imported-from"), saved.importedFrom);
+    settings.setValue(prefix + QStringLiteral("imported-at"),
+                      QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+}
+
+// Caller holds the manager lock (read is enough).
+bool findSavedBundle(const QMap<QString, NvComputer*>& known,
+                     const QStringList& brokerNames, const QString& serverUuid,
+                     StreamBundle& out)
+{
+    for (NvComputer* c : known) {
+        QReadLocker lock(&c->lock);
+        if (c->brokerLease || !c->manualBookmark) continue;
+        bool match = !serverUuid.isEmpty() && c->serverUuid == serverUuid;
+        if (!match) {
+            match = hostNamesMatch(brokerNames, {c->name, c->manualAddress.address()});
+        }
+        if (match) {
+            out = bundleFromComputer(*c);
+            return true;
+        }
+    }
+    return false;
+}
+
+QString profileLabel(int profile)
+{
+    switch (profile) {
+    case StreamingPreferences::PLANK_PROFILE_H264_8BIT_422: return QStringLiteral("H.264 8-bit 4:2:2");
+    case StreamingPreferences::PLANK_PROFILE_H264_8BIT_444: return QStringLiteral("H.264 8-bit 4:4:4");
+    case StreamingPreferences::PLANK_PROFILE_H264_10BIT_422: return QStringLiteral("H.264 10-bit 4:2:2");
+    case StreamingPreferences::PLANK_PROFILE_H264_10BIT_444: return QStringLiteral("H.264 10-bit 4:4:4");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_H264_8BIT_444: return QStringLiteral("H.264 8-bit 4:4:4 NVENC");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_444: return QStringLiteral("H.265 8-bit 4:4:4 NVENC");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444: return QStringLiteral("H.265 10-bit 4:4:4 NVENC");
+    case StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_420: return QStringLiteral("H.265 10-bit 4:2:0 VideoToolbox");
+    case StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_444: return QStringLiteral("H.265 10-bit 4:4:4 VideoToolbox");
+    default: return QStringLiteral("?");
+    }
+}
+
+struct AutoCandidate
+{
+    int profile;
+    int capture;
+};
+
+// Best first, for the host platform. Only profiles the UI offers on this
+// line, and only combinations the catalog allows.
+QVector<AutoCandidate> rankedAutoCandidates(int platform, int featureFlags)
+{
+    QVector<AutoCandidate> result;
+    if (platform == HostPlatformMac) {
+        result.append({StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_420,
+                       StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT});
+        result.append({StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_444,
+                       StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT});
+        return result;
+    }
+    if (platform != HostPlatformLinux) {
+        // Nothing known about the host yet: the default saved Linux bookmarks
+        // use, with an NVENC profile as the second choice.
+        result.append({StreamingPreferences::PLANK_PROFILE_H264_10BIT_444,
+                       StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT});
+        result.append({StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_444,
+                       StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT});
+        return result;
+    }
+
+    const int captures[] = {StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT,
+                            StreamingPreferences::PLANK_CAPTURE_X11_NATIVE10};
+    const int order[] = {StreamingPreferences::PLANK_PROFILE_H264_10BIT_444,
+                         StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_444,
+                         StreamingPreferences::PLANK_PROFILE_NVENC_H264_8BIT_444,
+                         StreamingPreferences::PLANK_PROFILE_H264_8BIT_444,
+                         StreamingPreferences::PLANK_PROFILE_H264_8BIT_422,
+                         StreamingPreferences::PLANK_PROFILE_H264_10BIT_422,
+                         StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444};
+    for (int capture : captures) {
+        for (int profile : order) {
+            if (!StreamingPreferences::isPlankProfileValidForCaptureSource(profile, capture)) continue;
+            // The Session refuses HEVC 10-bit 4:4:4 NVENC on NvFBC unless the
+            // host advertises the feature.
+            if (profile == StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444 &&
+                    capture == StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT &&
+                    (featureFlags & NvOutputTopology::NvfbcHevc10NvencFeature) == 0) {
+                continue;
+            }
+            result.append({profile, capture});
+        }
+    }
+    return result;
+}
+
+// A qualified virtual mode that fits this PC's main monitor: same shape as
+// the monitor first, then the largest, never above 3840x2160.
+QString autoVirtualMode(int profile, const QString& current)
+{
+    const QSize pixels(g_screenWidth.load(), g_screenHeight.load());
+    const double ratio = pixels.height() > 0 ?
+                static_cast<double>(pixels.width()) / pixels.height() : 16.0 / 9.0;
+    QString best;
+    double bestDiff = 0;
+    qint64 bestArea = 0;
+    for (const QString& mode : NvOutputTopology::qualifiedVirtualModes()) {
+        const QSize size = NvOutputTopology::virtualModeSize(mode);
+        if (!size.isValid() || size.width() > 3840 || size.height() > 2160 ||
+                size.width() > pixels.width() || size.height() > pixels.height() ||
+                !StreamingPreferences::isPlankVirtualModeValidForProfile(mode, profile)) {
+            continue;
+        }
+        const double diff = qAbs(static_cast<double>(size.width()) / size.height() - ratio);
+        const qint64 area = static_cast<qint64>(size.width()) * size.height();
+        if (best.isEmpty() || diff < bestDiff - 0.02 ||
+                (qAbs(diff - bestDiff) <= 0.02 && area > bestArea)) {
+            best = mode;
+            bestDiff = diff;
+            bestArea = area;
+        }
+    }
+    return best.isEmpty() ? current : best;
+}
+
+struct AutoChoice
+{
+    bool ok = true;
+    int profile = 0;
+    int capture = 0;
+    QString vm1;
+    int bitrateKbps = 0;
+    QString summary;
+};
+
+AutoChoice computeAutoChoice(int platform, int featureFlags, int prefProfile, int prefCapture,
+                             int attempt, int mask, int curProfile, int curCapture,
+                             const QString& curVm1, int curBitrateKbps)
+{
+    AutoChoice r;
+    r.profile = curProfile;
+    r.capture = curCapture;
+    r.vm1 = curVm1;
+    r.bitrateKbps = curBitrateKbps;
+    if (mask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) {
+        QVector<AutoCandidate> filtered;
+        for (const AutoCandidate& c : rankedAutoCandidates(platform, featureFlags)) {
+            if (!(mask & NvComputer::AUTO_CAPTURE) && c.capture != curCapture) continue;
+            if (!(mask & NvComputer::AUTO_PROFILE) && c.profile != curProfile) continue;
+            filtered.append(c);
+        }
+        // The combination that last worked goes first (when still offered).
+        for (int i = 1; i < filtered.size(); ++i) {
+            if (filtered[i].profile == prefProfile && filtered[i].capture == prefCapture) {
+                filtered.move(i, 0);
+                break;
+            }
+        }
+        if (attempt < filtered.size()) {
+            r.profile = filtered[attempt].profile;
+            r.capture = filtered[attempt].capture;
+        }
+        else if (attempt > 0) {
+            r.ok = false;
+            return r;
+        }
+    }
+    // A Mac host sizes its display from the client (Match Client) or uses
+    // its fixed display: nothing to size here.
+    if ((mask & NvComputer::AUTO_RESOLUTION) &&
+            r.capture != StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
+        r.vm1 = autoVirtualMode(r.profile, curVm1);
+    }
+    if (mask & NvComputer::AUTO_BITRATE) {
+        r.bitrateKbps = StreamingPreferences::plankDefaultBitrateForProfile(r.profile);
+    }
+    QString mode = r.vm1;
+    mode.replace(QLatin1Char('x'), QChar(0x00D7));
+    r.summary = QStringLiteral("Auto: %1, %2, %3 Mbps")
+            .arg(profileLabel(r.profile), mode,
+                 QString::number(r.bitrateKbps / 1000.0, 'f', 1));
+    return r;
+}
+
+// Caller holds c.lock for writing.
+void applyAutoChoice(NvComputer& c, const AutoChoice& a)
+{
+    if (c.plankAutoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) {
+        c.plankVideoProfile = a.profile;
+        c.plankCaptureSource = a.capture;
+        c.plankHostLayout = layoutForCapture(c.plankHostLayout, a.capture);
+    }
+    if ((c.plankAutoMask & NvComputer::AUTO_RESOLUTION) &&
+            a.capture != StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
+        c.plankVirtualMode1 = a.vm1;
+    }
+    // A manual second virtual mode may not fit the profile Auto picked.
+    if (!virtualModesValidForProfile(c.plankHostLayout, c.plankVirtualMode1,
+                                     c.plankVirtualMode2, c.plankVideoProfile)) {
+        c.plankVirtualMode2 = autoVirtualMode(c.plankVideoProfile, c.plankVirtualMode2);
+    }
+    if (c.plankAutoMask & NvComputer::AUTO_BITRATE) {
+        while (c.plankProfileBitratesKbps.size() < StreamingPreferences::PLANK_PROFILE_COUNT) {
+            c.plankProfileBitratesKbps.append(
+                        StreamingPreferences::plankDefaultBitrateForProfile(
+                            c.plankProfileBitratesKbps.size()));
+        }
+        c.plankProfileBitratesKbps[a.profile] = a.bitrateKbps;
+    }
+    c.plankAutoSummary = a.summary;
+}
+
+int bitrateForProfile(const QVector<int>& bitrates, int profile)
+{
+    return StreamingPreferences::plankBitrateForProfile(bitrates, profile);
+}
+
+int hostLayoutToChoice(const QString& layout)
+{
+    if (layout == NvOutputTopology::PhysicalHostLayout || layout == QLatin1String("fixed")) return 1;
+    if (layout == NvOutputTopology::SingleHostLayout) return 2;
+    if (layout == NvOutputTopology::DualHorizontalHostLayout) return 3;
+    return 0;
+}
+
+// Caller holds c.lock.
+int hostPlatformOf(const NvComputer& c)
+{
+    return NvOutputTopology::hostPlatform(c.plankTopologyVersion, c.plankFeatureFlags);
+}
+
+QString brokerCapsPrefix(const QString& hostId)
+{
+    return QStringLiteral("broker-host-caps/") + brokerEncoded(hostId) + QLatin1Char('/');
+}
+
+void saveCachedCaps(const QString& hostId, int platform, int flags)
+{
+    if (!brokerHostIdUsable(hostId) || platform == HostPlatformUnknown) return;
+    QSettings settings;
+    settings.setValue(brokerCapsPrefix(hostId) + QStringLiteral("platform"), platform);
+    settings.setValue(brokerCapsPrefix(hostId) + QStringLiteral("flags"), flags);
+}
+
+void loadCachedCaps(const QString& hostId, int& platform, int& flags)
+{
+    QSettings settings;
+    platform = settings.value(brokerCapsPrefix(hostId) + QStringLiteral("platform"), 0).toInt();
+    flags = settings.value(brokerCapsPrefix(hostId) + QStringLiteral("flags"), 0).toInt();
+}
+
+// What last worked, per workstation and per user. kind: "broker" (host id) or
+// "pc" (bookmark uuid).
+QString autoResultPrefix(const QString& kind, const QString& id)
+{
+    return QStringLiteral("plank-auto/") + kind + QLatin1Char('/') + brokerEncoded(id) + QLatin1Char('/');
+}
+
+bool loadAutoResult(const QString& kind, const QString& id, int& profile, int& capture,
+                    QString& summary)
+{
+    if (id.isEmpty()) return false;
+    QSettings settings;
+    const QString prefix = autoResultPrefix(kind, id);
+    if (!settings.contains(prefix + QStringLiteral("profile"))) return false;
+    profile = settings.value(prefix + QStringLiteral("profile"), -1).toInt();
+    capture = settings.value(prefix + QStringLiteral("capture"), -1).toInt();
+    summary = settings.value(prefix + QStringLiteral("summary")).toString();
+    return StreamingPreferences::isPlankProfileValidForCaptureSource(profile, capture);
+}
+
+// Remembered workstation user names for broker leases (a transient bookmark
+// is never serialized, so its NvComputer copy is lost with the lease). Kept
+// per broker host id, and only under the same admin opt-in as bookmarks.
+QString brokerUsernameKey(const QString& hostId)
+{
+    return QStringLiteral("plank-last-username/broker/") + brokerEncoded(hostId);
+}
 }
 
 class PcMonitorThread : public PollingThread
@@ -149,7 +640,14 @@ private:
             return false;
         }
 
-        NvComputer newState(http, serverInfo);
+        NvComputer newState;
+        try {
+            // The constructor throws for a malformed or unexpected reply; that
+            // must never escape this thread.
+            newState = NvComputer(http, serverInfo);
+        } catch (...) {
+            return false;
+        }
 
         if (!newState.plankAuthentication) {
             return false;
@@ -321,6 +819,10 @@ ComputerManager::~ComputerManager()
         Q_ASSERT(!m_NeedsDelayedFlush);
     }
 
+    // Let queued deletions and authentication tasks finish before the host
+    // table is locked (they take that lock) and before retired hosts are freed.
+    const bool poolIdle = QThreadPool::globalInstance()->waitForDone(5000);
+
     QWriteLocker lock(&m_Lock);
 
     // Delete machines that haven't been resolved yet
@@ -348,6 +850,16 @@ ComputerManager::~ComputerManager()
     for (NvComputer* computer : std::as_const(m_KnownHosts)) {
         delete computer;
     }
+    // A retired broker bookmark's polling entry is torn down on the thread
+    // pool and an authentication task may still hold the object: only free
+    // the objects once the pool is idle. If it does not settle, leave them
+    // (we are exiting).
+    if (poolIdle) {
+        for (NvComputer* computer : std::as_const(m_RetiredBrokerHosts)) {
+            delete computer;
+        }
+    }
+    m_RetiredBrokerHosts.clear();
 }
 
 void DelayedFlushThread::run() {
@@ -391,6 +903,10 @@ void DelayedFlushThread::run() {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
                 int i = 0;
                 for (const NvComputer* computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                    if (computer->brokerLease) {
+                        // Transient remote access bookmark: never saved.
+                        continue;
+                    }
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, false);
                 }
@@ -404,6 +920,10 @@ void DelayedFlushThread::run() {
                 QReadLocker lock(&m_ComputerManager->m_Lock);
                 int i = 0;
                 for (const NvComputer* computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                    if (computer->brokerLease) {
+                        // Transient remote access bookmark: never saved.
+                        continue;
+                    }
                     settings.setArrayIndex(i++);
                     computer->serialize(settings, true);
                 }
@@ -566,6 +1086,11 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
 
 void ComputerManager::saveHost(NvComputer *computer)
 {
+    // A broker lease bookmark is never persisted
+    if (computer->brokerLease) {
+        return;
+    }
+
     // If no serializable properties changed, don't bother saving hosts
     QMutexLocker lock(&m_DelayedFlushMutex);
     QReadLocker computerLock(&computer->lock);
@@ -636,6 +1161,16 @@ private:
 
 void ComputerManager::deleteHost(NvComputer* computer)
 {
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->brokerLease) {
+            // Remote access bookmarks are only ever retired, never deleted.
+            lock.unlock();
+            retireBrokerHosts();
+            return;
+        }
+    }
+
     {
         QMutexLocker credentialLock(&m_ReconnectCredentialLock);
         auto credentials = m_ReconnectCredentials.find(computer);
@@ -723,7 +1258,8 @@ public:
     }
 
 signals:
-    void authenticationCompleted(NvComputer* computer, QString error);
+    // rejection: 0 = not a credential refusal, 1 = PAM denied the credentials
+    void authenticationCompleted(NvComputer* computer, QString error, int rejection);
     void authenticationTakeoverRequested(NvComputer* computer, AuthenticationTakeover decision);
     void authenticationTrustRequested(NvComputer* computer, QString endpoint, QString previousKey,
                                       QString replacementKey, AuthenticationTakeover decision);
@@ -739,6 +1275,9 @@ private:
             NvAddress trustAddress;
             {
                 QReadLocker lock(&m_Computer->lock);
+                if (m_Computer->brokerRetired) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
                 address = m_Computer->activeAddress;
                 trustAddress = m_Computer->manualAddress.isNull() ? address : m_Computer->manualAddress;
             }
@@ -791,12 +1330,17 @@ private:
                 }
             }
             const QVector<NvApp> apps = http.getAppList();
-            m_ComputerManager->rememberPlankReconnectCredentials(
-                        m_Computer, m_Username, std::move(m_Password));
+            if (!m_ComputerManager->rememberPlankReconnectCredentials(
+                        m_Computer, m_Username, std::move(m_Password))) {
+                throw GfeHttpResponseException(401, "The remote connection has ended");
+            }
             m_Password.fill(QChar('\0'));
             m_Password.clear();
             {
                 QWriteLocker lock(&m_Computer->lock);
+                if (m_Computer->brokerRetired) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
                 m_Computer->sessionToken = token;
                 m_Computer->sessionIdentityKey = http.hostIdentityKey();
                 m_Computer->authorizationState = NvComputer::AS_AUTHORIZED;
@@ -809,18 +1353,23 @@ private:
                 m_Computer->updateAppList(apps);
             }
             m_Computer->rememberAuthenticatedUsername(m_Username, trustAddress);
+            m_ComputerManager->rememberBrokerUsername(m_Computer, m_Username);
             m_ComputerManager->clientSideAttributeUpdated(m_Computer);
-            emit authenticationCompleted(m_Computer, nullptr);
+            emit authenticationCompleted(m_Computer, nullptr, 0);
+        } catch (const PlankCredentialsRejectedException& error) {
+            m_Password.fill(QChar('\0'));
+            m_Password.clear();
+            emit authenticationCompleted(m_Computer, error.toQString(), 1);
         } catch (const GfeHttpResponseException& error) {
             m_Password.fill(QChar('\0'));
             m_Password.clear();
-            emit authenticationCompleted(m_Computer, error.toQString());
+            emit authenticationCompleted(m_Computer, error.toQString(), 0);
         } catch (const QtNetworkReplyException& error) {
             m_Password.fill(QChar('\0'));
             m_Password.clear();
             if (error.getError() == QNetworkReply::OperationCanceledError)
                 emit authenticationCancelled(m_Computer);
-            else emit authenticationCompleted(m_Computer, error.toQString());
+            else emit authenticationCompleted(m_Computer, error.toQString(), 0);
         }
     }
 
@@ -840,6 +1389,9 @@ void ComputerManager::authenticateHost(NvComputer* computer, QString username,
     QString matchedMode;
     int matchedScale = 1;
     Q_ASSERT(QThread::currentThread() == qApp->thread());
+    // Settings on Auto (remote access) must be resolved before sign-in: a
+    // Mac host prepares its display for the chosen profile while signing in.
+    prepareStreamSettings(computer);
     const auto clientOutputs = ClientDisplays::snapshot();
     ClientDisplays::Selection clientSelection;
     {
@@ -891,7 +1443,7 @@ void ComputerManager::authenticateHost(NvComputer* computer, QString username,
             // Preserve the asynchronous completion contract even for local
             // validation errors, so callers can finish opening their wait UI.
             QMetaObject::invokeMethod(this, [this, computer, error]() {
-                emit authenticationCompleted(computer, error);
+                emit authenticationCompleted(computer, error, 0);
             }, Qt::QueuedConnection);
             return;
         }
@@ -901,16 +1453,71 @@ void ComputerManager::authenticateHost(NvComputer* computer, QString username,
     QThreadPool::globalInstance()->start(authentication);
 }
 
-void ComputerManager::rememberPlankReconnectCredentials(
+bool ComputerManager::rememberPlankReconnectCredentials(
         NvComputer* computer, QString username, QString password)
 {
     QMutexLocker lock(&m_ReconnectCredentialLock);
+    if (m_RetiredForCredentials.contains(computer)) {
+        // A retired remote bookmark never receives credentials.
+        password.fill(QChar('\0'));
+        return false;
+    }
     auto existing = m_ReconnectCredentials.find(computer);
     if (existing != m_ReconnectCredentials.end()) {
         existing.value().second.fill(QChar('\0'));
     }
     m_ReconnectCredentials.insert(computer,
                                   qMakePair(std::move(username), std::move(password)));
+    return true;
+}
+
+QString ComputerManager::rememberedUsername(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return QString();
+    }
+    QString hostId;
+    {
+        QReadLocker lock(&computer->lock);
+        if (!computer->brokerLease) {
+            lock.unlock();
+            return computer->rememberedUsername();
+        }
+        hostId = computer->brokerHostId;
+    }
+    QSettings settings;
+    QString username;
+    if (PlankClientPolicy().rememberUsername() && brokerHostIdUsable(hostId)) {
+        username = settings.value(brokerUsernameKey(hostId)).toString();
+    }
+    if (username.isEmpty()) {
+        // Nothing stored for this workstation: offer the broker sign-in name
+        // (BrokerController keeps it as broker/last-username).
+        username = settings.value(QStringLiteral("broker/last-username")).toString();
+    }
+    return username;
+}
+
+void ComputerManager::rememberBrokerUsername(NvComputer* computer, const QString& username)
+{
+    QString hostId;
+    {
+        QReadLocker lock(&computer->lock);
+        if (!computer->brokerLease || computer->brokerRetired) {
+            return;
+        }
+        hostId = computer->brokerHostId;
+    }
+    if (!brokerHostIdUsable(hostId) || username.isEmpty() || username.size() > 256) {
+        return;
+    }
+    QSettings settings;
+    if (PlankClientPolicy().rememberUsername()) {
+        settings.setValue(brokerUsernameKey(hostId), username);
+    }
+    else {
+        settings.remove(brokerUsernameKey(hostId));
+    }
 }
 
 bool ComputerManager::takePlankReconnectCredentials(
@@ -1066,6 +1673,479 @@ void ComputerManager::addNewHostManually(QString address, QString nickname,
     }
 }
 
+// A retired broker bookmark leaves the host list, the polling table and the
+// pinned-endpoint table at once, but the NvComputer object itself is kept
+// until exit: a Session may still point at it, and a pointer must never be
+// reused (reconnect credentials are keyed by it). One small object per lease.
+// The object keeps its pin (brokerHostCertSha256) so that anything still
+// running against it stays pinned.
+void ComputerManager::retireBrokerHosts()
+{
+    QVector<NvComputer*> retired;
+    {
+        QWriteLocker lock(&m_Lock);
+        m_BrokerTargetUuid.clear();
+        for (auto it = m_KnownHosts.begin(); it != m_KnownHosts.end();) {
+            NvComputer* computer = it.value();
+            if (!computer->brokerLease) {
+                ++it;
+                continue;
+            }
+            // First: nothing may be stored on it or sent from it any more.
+            {
+                QWriteLocker computerLock(&computer->lock);
+                computer->brokerRetired = true;
+                computer->sessionToken.fill(QChar('\0'));
+                computer->sessionToken.clear();
+                computer->sessionIdentityKey.clear();
+                computer->authorizationState = NvComputer::AS_UNAUTHORIZED;
+            }
+            retired.append(computer);
+            it = m_KnownHosts.erase(it);
+        }
+    }
+
+    if (retired.isEmpty()) {
+        return;
+    }
+
+    // Second: stop polling it (the interrupt is immediate; the threads are
+    // reaped on the thread pool below).
+    QVector<ComputerPollingEntry*> entries;
+    {
+        QWriteLocker lock(&m_Lock);
+        for (NvComputer* computer : std::as_const(retired)) {
+            m_RetiredBrokerHosts.append(computer);
+            if (ComputerPollingEntry* entry = m_PollEntries.take(computer->uuid)) {
+                entry->interrupt();
+                entries.append(entry);
+            }
+        }
+    }
+
+    // Third: unregister the pin, and forget any reconnect credentials. The
+    // blocklist keeps an in-flight sign-in from storing new ones.
+    for (NvComputer* computer : std::as_const(retired)) {
+        NvHTTP::unregisterPinnedEndpoint(computer->manualAddress);
+    }
+    {
+        QMutexLocker credentialLock(&m_ReconnectCredentialLock);
+        for (NvComputer* computer : std::as_const(retired)) {
+            m_RetiredForCredentials.insert(computer);
+            auto credentials = m_ReconnectCredentials.find(computer);
+            if (credentials != m_ReconnectCredentials.end()) {
+                credentials.value().second.fill(QChar('\0'));
+                m_ReconnectCredentials.erase(credentials);
+            }
+        }
+    }
+
+    // Tell the host list before anything is torn down.
+    emit computerListChanged();
+
+    // Stopping the polling threads can block: do it off the UI thread.
+    class PollingEntryDisposal : public QRunnable
+    {
+    public:
+        explicit PollingEntryDisposal(QVector<ComputerPollingEntry*> entries)
+            : m_Entries(std::move(entries)) {}
+        void run() override
+        {
+            qDeleteAll(m_Entries);
+        }
+    private:
+        QVector<ComputerPollingEntry*> m_Entries;
+    };
+    QThreadPool::globalInstance()->start(new PollingEntryDisposal(std::move(entries)));
+}
+
+QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int port,
+                                       QString nickname, QString hostCertSha256)
+{
+    if (endpoint.trimmed().isEmpty() || port < 1 || port > 65535 ||
+            hostCertSha256.trimmed().isEmpty()) {
+        return tr("The remote access server returned an unusable endpoint.");
+    }
+
+    // Every lease starts from nothing: earlier broker bookmarks (and their
+    // tokens and pins) are retired, never reused by address.
+    retireBrokerHosts();
+
+    const NvAddress address(endpoint.trimmed(), static_cast<uint16_t>(port));
+    // Only the broker's own workstation name may identify a saved bookmark;
+    // never the leased relay endpoint used as a fallback nickname.
+    const QString brokerName = nickname.trimmed();
+    if (nickname.trimmed().isEmpty()) {
+        nickname = address.address();
+    }
+
+    NvComputer* bookmark = nullptr;
+    {
+        QWriteLocker lock(&m_Lock);
+        // A saved bookmark already uses this address and port (for example
+        // the office LAN route of a "direct" lease). It is left untouched
+        // (and unpinned: it keeps its own trust) and is the entry to connect to.
+        for (NvComputer* existing : std::as_const(m_KnownHosts)) {
+            QReadLocker existingLock(&existing->lock);
+            if (!existing->brokerLease && existing->manualBookmark &&
+                    existing->manualAddress == address) {
+                m_BrokerTargetUuid = existing->uuid;
+                return QString();
+            }
+        }
+
+        bookmark = new NvComputer(address, nickname.trimmed(),
+                                  StreamingPreferences::PLANK_PROFILE_H264_10BIT_444,
+                                  StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT,
+                                  StreamingPreferences::plankDefaultProfileBitrates());
+        // Stream settings. Precedence: the user's settings for this
+        // workstation, then a saved bookmark for the same workstation (by
+        // name; by host uuid once it has been polled), then Auto. Memory
+        // only: the transient bookmark is never persisted.
+        StreamBundle bundle;
+        int source = 1;
+        if (loadExplicitBundle(hostId, bundle)) {
+            source = 3;
+        }
+        else if (!brokerName.isEmpty() &&
+                 findSavedBundle(m_KnownHosts, {brokerName}, QString(), bundle)) {
+            source = 2;
+            importBundleOnce(hostId, bundle);
+        }
+        applyBundle(bookmark, bundle);
+        bookmark->brokerSettingsSource = source;
+        bookmark->brokerLease = true;
+        bookmark->brokerHostId = hostId;
+        bookmark->brokerHostCertSha256 = hostCertSha256.trimmed().toLower();
+        NvHTTP::registerPinnedEndpoint(address, bookmark->brokerHostCertSha256);
+        m_KnownHosts[bookmark->uuid] = bookmark;
+        m_BrokerTargetUuid = bookmark->uuid;
+        startPollingComputer(bookmark);
+    }
+
+    emit computerStateChanged(bookmark);
+    return QString();
+}
+
+QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName)
+{
+    QVariantMap map;
+    if (!brokerHostIdUsable(hostId)) {
+        return map;
+    }
+    StreamBundle bundle;
+    QString source = QStringLiteral("auto");
+    int platform = HostPlatformUnknown;
+    int flags = 0;
+    refreshScreenPixels();
+    loadCachedCaps(hostId, platform, flags);
+    {
+        QReadLocker lock(&m_Lock);
+        for (NvComputer* c : std::as_const(m_KnownHosts)) {
+            QReadLocker computerLock(&c->lock);
+            if (c->brokerLease && !c->brokerRetired && c->brokerHostId == hostId &&
+                    hostPlatformOf(*c) != HostPlatformUnknown) {
+                platform = hostPlatformOf(*c);
+                flags = c->plankFeatureFlags;
+            }
+        }
+        if (loadExplicitBundle(hostId, bundle)) {
+            source = QStringLiteral("saved");
+        }
+        else if (!hostName.trimmed().isEmpty() &&
+                 findSavedBundle(m_KnownHosts, {hostName}, QString(), bundle)) {
+            source = QStringLiteral("inherited");
+        }
+    }
+    int prefProfile = -1, prefCapture = -1;
+    QString lastResult;
+    loadAutoResult(QStringLiteral("broker"), hostId, prefProfile, prefCapture, lastResult);
+    const AutoChoice choice = computeAutoChoice(
+                platform, flags, prefProfile, prefCapture, 0, bundle.autoMask,
+                bundle.profile, bundle.capture, bundle.vm1,
+                bitrateForProfile(bundle.bitrates, bundle.profile));
+    // Show Auto's pick in the controls that are on Auto.
+    if (bundle.autoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) {
+        bundle.profile = choice.profile;
+        bundle.capture = choice.capture;
+        bundle.layout = layoutForCapture(bundle.layout, choice.capture);
+    }
+    if (bundle.autoMask & NvComputer::AUTO_RESOLUTION) {
+        bundle.vm1 = choice.vm1;
+    }
+    map.insert(QStringLiteral("source"), source);
+    map.insert(QStringLiteral("autoMask"), bundle.autoMask);
+    map.insert(QStringLiteral("scalingChoice"),
+               bundle.scaling == NvOutputTopology::NativeScalingMode ? 0 : 1);
+    map.insert(QStringLiteral("hostLayoutChoice"), hostLayoutToChoice(bundle.layout));
+    map.insert(QStringLiteral("virtualMode1Choice"),
+               NvOutputTopology::qualifiedVirtualModes().indexOf(bundle.vm1));
+    map.insert(QStringLiteral("virtualMode2Choice"),
+               NvOutputTopology::qualifiedVirtualModes().indexOf(bundle.vm2));
+    map.insert(QStringLiteral("videoProfile"), bundle.profile);
+    map.insert(QStringLiteral("captureSource"), bundle.capture);
+    map.insert(QStringLiteral("clientDisplays"), bundle.clientDisplays);
+    map.insert(QStringLiteral("profileBitratesKbps"),
+               StreamingPreferences::plankProfileBitratesToVariantList(bundle.bitrates));
+    // 0 unknown, 1 Linux, 2 macOS (as PlankCaptureSourceBox.hostPlatform).
+    map.insert(QStringLiteral("hostPlatform"), platform);
+    map.insert(QStringLiteral("autoSummary"), bundle.autoMask != 0 ? choice.summary : QString());
+    map.insert(QStringLiteral("lastResult"), lastResult);
+    return map;
+}
+
+bool ComputerManager::saveBrokerHostSettings(QString hostId, int scalingChoice,
+                                             int hostLayoutChoice,
+                                             int virtualMode1Choice,
+                                             int virtualMode2Choice,
+                                             int videoProfile, int captureSource,
+                                             QVariantList profileBitratesKbps,
+                                             int autoMask, QString clientDisplays)
+{
+    if (!brokerHostIdUsable(hostId)) {
+        return false;
+    }
+    StreamBundle b;
+    b.scaling = scalingFromChoice(scalingChoice);
+    b.layout = captureSource == StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT &&
+            hostLayoutChoice != 0 ? QStringLiteral("fixed") : hostLayoutFromChoice(hostLayoutChoice);
+    b.vm1 = virtualModeFromChoice(virtualMode1Choice);
+    b.vm2 = virtualModeFromChoice(virtualMode2Choice);
+    b.profile = videoProfile;
+    b.capture = captureSource;
+    b.autoMask = autoMask;
+    b.clientDisplays = clientDisplays.isEmpty() ? QStringLiteral("current") : clientDisplays;
+    if (b.scaling.isEmpty() || b.layout.isEmpty() || b.vm1.isEmpty() || b.vm2.isEmpty() ||
+            !parseProfileBitrates(profileBitratesKbps, false, b.bitrates) ||
+            !bundleValid(b)) {
+        return false;
+    }
+
+    writeExplicitBundle(hostId, b);
+
+    // A lease for this workstation that is already open takes them too.
+    QReadLocker lock(&m_Lock);
+    for (NvComputer* c : std::as_const(m_KnownHosts)) {
+        bool match;
+        {
+            QReadLocker computerLock(&c->lock);
+            match = c->brokerLease && !c->brokerRetired && c->brokerHostId == hostId;
+        }
+        if (match) {
+            applyBundle(c, b);
+            QWriteLocker computerLock(&c->lock);
+            c->brokerSettingsSource = 3;
+        }
+    }
+    return true;
+}
+
+void ComputerManager::resetBrokerHostSettings(QString hostId)
+{
+    if (!brokerHostIdUsable(hostId)) {
+        return;
+    }
+    QSettings settings;
+    settings.remove(brokerSettingsPrefix(hostId).chopped(1));
+}
+
+void ComputerManager::prepareStreamSettings(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return;
+    }
+    bool lease;
+    QString hostId, serverUuid;
+    int source, flags, platform;
+    refreshScreenPixels();
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->brokerRetired) {
+            return;
+        }
+        if (computer->plankAutoRetryPending) {
+            // The failed session already moved Auto to the next combination
+            // for this replacement connect: keep it.
+            computer->plankAutoRetryPending = false;
+            return;
+        }
+        flags = computer->plankFeatureFlags;
+        platform = hostPlatformOf(*computer);
+        lease = computer->brokerLease;
+        hostId = computer->brokerHostId;
+        serverUuid = computer->serverUuid;
+        source = computer->brokerSettingsSource;
+    }
+
+    if (lease) {
+        saveCachedCaps(hostId, platform, flags);
+        if (source == 1 && !serverUuid.isEmpty()) {
+            // Nothing explicit or inherited by name: the polled host uuid may
+            // still identify a saved bookmark for this workstation.
+            StreamBundle bundle;
+            bool found;
+            {
+                QReadLocker lock(&m_Lock);
+                found = findSavedBundle(m_KnownHosts, QStringList(), serverUuid, bundle);
+            }
+            if (found) {
+                importBundleOnce(hostId, bundle);
+                applyBundle(computer, bundle);
+                QWriteLocker lock(&computer->lock);
+                computer->brokerSettingsSource = 2;
+            }
+        }
+    }
+
+    // What last worked for this workstation is tried first.
+    int prefProfile = -1, prefCapture = -1;
+    {
+        QString lastSummary;
+        QString kind, id;
+        {
+            QReadLocker readLock(&computer->lock);
+            kind = computer->brokerLease ? QStringLiteral("broker") : QStringLiteral("pc");
+            id = computer->brokerLease ? computer->brokerHostId : computer->uuid;
+        }
+        loadAutoResult(kind, id, prefProfile, prefCapture, lastSummary);
+    }
+
+    QWriteLocker lock(&computer->lock);
+    computer->plankAutoAttempt = 0;
+    computer->plankAutoPreferredProfile = prefProfile;
+    computer->plankAutoPreferredCapture = prefCapture;
+    if (computer->plankAutoMask == 0) {
+        computer->plankAutoSummary.clear();
+        return;
+    }
+    const AutoChoice choice = computeAutoChoice(
+                hostPlatformOf(*computer), computer->plankFeatureFlags, prefProfile, prefCapture, 0,
+                computer->plankAutoMask, computer->plankVideoProfile,
+                computer->plankCaptureSource, computer->plankVirtualMode1,
+                bitrateForProfile(computer->plankProfileBitratesKbps,
+                                  computer->plankVideoProfile));
+    applyAutoChoice(*computer, choice);
+    qInfo() << "PLANK" << computer->plankAutoSummary
+            << "(capture" << computer->plankCaptureSource << ")";
+}
+
+QString ComputerManager::autoPreviewSummary(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return QString();
+    }
+    refreshScreenPixels();
+    QReadLocker lock(&computer->lock);
+    if (computer->plankAutoMask == 0) {
+        return QString();
+    }
+    return computeAutoChoice(
+                hostPlatformOf(*computer), computer->plankFeatureFlags,
+                computer->plankAutoPreferredProfile, computer->plankAutoPreferredCapture, 0,
+                computer->plankAutoMask, computer->plankVideoProfile,
+                computer->plankCaptureSource, computer->plankVirtualMode1,
+                bitrateForProfile(computer->plankProfileBitratesKbps,
+                                  computer->plankVideoProfile)).summary;
+}
+
+bool ComputerManager::advanceAutoSettings(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return false;
+    }
+    QWriteLocker lock(&computer->lock);
+    if (computer->brokerRetired ||
+            !(computer->plankAutoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) ||
+            computer->plankAutoAttempt >= 1) {
+        return false;
+    }
+    // Uses only the screen size cached on the UI thread.
+    const AutoChoice choice = computeAutoChoice(
+                hostPlatformOf(*computer), computer->plankFeatureFlags,
+                computer->plankAutoPreferredProfile, computer->plankAutoPreferredCapture,
+                computer->plankAutoAttempt + 1, computer->plankAutoMask,
+                computer->plankVideoProfile, computer->plankCaptureSource,
+                computer->plankVirtualMode1,
+                bitrateForProfile(computer->plankProfileBitratesKbps,
+                                  computer->plankVideoProfile));
+    if (!choice.ok) {
+        return false;
+    }
+    // The combination tried first was refused: do not try it first again.
+    const bool stale = computer->plankAutoPreferredProfile >= 0;
+    const QString kind = computer->brokerLease ? QStringLiteral("broker") : QStringLiteral("pc");
+    const QString id = computer->brokerLease ? computer->brokerHostId : computer->uuid;
+    computer->plankAutoPreferredProfile = -1;
+    computer->plankAutoPreferredCapture = -1;
+    if (stale && !id.isEmpty()) {
+        QSettings().remove(autoResultPrefix(kind, id).chopped(1));
+    }
+    ++computer->plankAutoAttempt;
+    computer->plankAutoRetryPending = true;
+    applyAutoChoice(*computer, choice);
+    qInfo() << "PLANK host refused the stream settings; trying" << computer->plankAutoSummary;
+    return true;
+}
+
+void ComputerManager::rememberWorkingCombination(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return;
+    }
+    QString kind, id, summary;
+    int profile, capture;
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->brokerRetired ||
+                !(computer->plankAutoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE))) {
+            return;
+        }
+        kind = computer->brokerLease ? QStringLiteral("broker") : QStringLiteral("pc");
+        id = computer->brokerLease ? computer->brokerHostId : computer->uuid;
+        profile = computer->plankVideoProfile;
+        capture = computer->plankCaptureSource;
+        summary = computer->plankAutoSummary;
+    }
+    if (id.isEmpty() || id.size() > 253) {
+        return;
+    }
+    QSettings settings;
+    const QString prefix = autoResultPrefix(kind, id);
+    settings.setValue(prefix + QStringLiteral("profile"), profile);
+    settings.setValue(prefix + QStringLiteral("capture"), capture);
+    settings.setValue(prefix + QStringLiteral("summary"), summary);
+}
+
+void ComputerManager::resetAutoResult(QString kind, QString id)
+{
+    if ((kind != QLatin1String("broker") && kind != QLatin1String("pc")) || id.isEmpty()) {
+        return;
+    }
+    QSettings().remove(autoResultPrefix(kind, id).chopped(1));
+}
+
+QString ComputerManager::autoResultSummary(QString kind, QString id)
+{
+    int profile, capture;
+    QString summary;
+    if ((kind != QLatin1String("broker") && kind != QLatin1String("pc")) ||
+            !loadAutoResult(kind, id, profile, capture, summary)) {
+        return QString();
+    }
+    return summary;
+}
+
+QString ComputerManager::brokerTargetUuid()
+{
+    QReadLocker lock(&m_Lock);
+    return m_BrokerTargetUuid;
+}
+
+void ComputerManager::removeBrokerHosts()
+{
+    retireBrokerHosts();
+}
+
 bool ComputerManager::editManualBookmark(NvComputer* computer, QString address,
                                          QString nickname, QString scalingMode,
                                          QString hostLayout, QString virtualMode1,
@@ -1103,7 +2183,7 @@ bool ComputerManager::editManualBookmark(NvComputer* computer, QString address,
     bool addressChanged;
     {
         QReadLocker computerLock(&computer->lock);
-        if (!computer->manualBookmark) {
+        if (!computer->manualBookmark || computer->brokerLease) {
             return false;
         }
         addressChanged = computer->manualAddress != manualAddress;
@@ -1261,7 +2341,7 @@ private:
             if (existingComputer == nullptr) {
                 for (NvComputer* candidate : m_ComputerManager->m_KnownHosts) {
                     QReadLocker candidateLock(&candidate->lock);
-                    if (candidate->manualBookmark &&
+                    if (!candidate->brokerLease && candidate->manualBookmark &&
                             (candidate->serverUuid == newComputer->uuid ||
                              (!m_Mdns && candidate->manualAddress == m_Address))) {
                         existingComputer = candidate;
@@ -1321,7 +2401,7 @@ private:
             if (existingComputer == nullptr) {
                 for (NvComputer* candidate : m_ComputerManager->m_KnownHosts) {
                     QReadLocker candidateLock(&candidate->lock);
-                    if (candidate->manualBookmark &&
+                    if (!candidate->brokerLease && candidate->manualBookmark &&
                             (candidate->serverUuid == newComputer->uuid ||
                              (!m_Mdns && candidate->manualAddress == m_Address))) {
                         existingComputer = candidate;

@@ -17,7 +17,9 @@
 #include <QMutex>
 #include <QSettings>
 #include <QRunnable>
+#include <QSet>
 #include <QTimer>
+#include <QVariantMap>
 #include <QWaitCondition>
 
 class ComputerManager;
@@ -239,6 +241,80 @@ public:
                                         QVariantList profileBitratesKbps = QVariantList(),
                                         QString clientDisplays = QStringLiteral("current"));
 
+    // Remote access: a transient bookmark for a leased relay endpoint
+    // (endpoint:port). Never persisted, never reused: earlier broker bookmarks
+    // are retired first. UI thread only.
+    // hostCertSha256 is the broker-vouched hex SHA-256 of the host's TLS leaf
+    // certificate; every request to this endpoint must match it.
+    // Returns an empty string on success, otherwise a user-facing reason.
+    // On success brokerTargetUuid() names the entry to connect to: the new
+    // bookmark, or a saved bookmark at the same address and port (direct
+    // route), which is then left untouched.
+    Q_INVOKABLE QString addBrokerHost(QString hostId, QString endpoint, int port,
+                                      QString nickname, QString hostCertSha256);
+
+    // Remote access, per workstation stream settings (per user, QSettings
+    // keyed by the broker host id). Precedence at lease time: these explicit
+    // settings, then the settings of a saved bookmark for the same
+    // workstation, then Auto. The returned map has: source ("saved",
+    // "inherited" or "auto"), autoMask, scalingChoice, hostLayoutChoice,
+    // virtualMode1Choice, virtualMode2Choice, videoProfile, captureSource,
+    // clientDisplays, profileBitratesKbps, hostPlatform (0 unknown, 1 Linux,
+    // 2 macOS), autoSummary, lastResult.
+    // hostName is the broker's display name (used to find a saved bookmark).
+    Q_INVOKABLE QVariantMap brokerHostSettings(QString hostId, QString hostName);
+
+    Q_INVOKABLE bool saveBrokerHostSettings(QString hostId, int scalingChoice,
+                                            int hostLayoutChoice,
+                                            int virtualMode1Choice,
+                                            int virtualMode2Choice,
+                                            int videoProfile, int captureSource,
+                                            QVariantList profileBitratesKbps,
+                                            int autoMask,
+                                            QString clientDisplays = QStringLiteral("current"));
+
+    // "Reset to Auto": forget the per-workstation settings.
+    Q_INVOKABLE void resetBrokerHostSettings(QString hostId);
+
+    // UI thread, before sign-in and before a Session is created for the
+    // computer: finishes inheriting by host uuid and resolves every setting
+    // that is on Auto (only broker bookmarks use Auto on this line).
+    void prepareStreamSettings(NvComputer* computer);
+
+    // What Auto would choose now, as text; empty when nothing is on Auto.
+    QString autoPreviewSummary(NvComputer* computer);
+
+    // The host refused the stream settings (400). When capture/encoding are on
+    // Auto and a further combination exists, switch to it, mark it for the
+    // replacement connect and return true (once per connect).
+    // Thread-safe (called from the session thread).
+    bool advanceAutoSettings(NvComputer* computer);
+
+    // A launch with this capture/encoding combination was accepted: remember
+    // it per workstation (per user) so Auto tries it first next time.
+    // Thread-safe (called from the session thread).
+    void rememberWorkingCombination(NvComputer* computer);
+
+    // Optimise for this PC: forget the remembered result so the next connect
+    // evaluates Auto again and stores the new outcome. Broker workstations are
+    // addressed by host id, saved bookmarks by their uuid.
+    Q_INVOKABLE void resetAutoResult(QString kind, QString id);
+
+    // Text of the stored result ("H.264 ... , 2560x1440, 35.0 Mbps"), or empty.
+    Q_INVOKABLE QString autoResultSummary(QString kind, QString id);
+
+    // Remote access: drop every transient broker bookmark (sign-out).
+    Q_INVOKABLE void removeBrokerHosts();
+
+    // Remote access: uuid of the entry the last granted lease connects to;
+    // empty when there is none (cleared with the broker bookmarks).
+    QString brokerTargetUuid();
+
+    // Sign-in prefill: the bookmark's remembered name, or for a broker lease
+    // the name remembered for that workstation (admin opt-in, as bookmarks)
+    // and else the broker sign-in name.
+    QString rememberedUsername(NvComputer* computer);
+
     bool editManualBookmark(NvComputer* computer, QString address, QString nickname,
                             QString scalingMode,
                             QString hostLayout, QString virtualMode1,
@@ -266,10 +342,13 @@ public:
     void clientSideAttributeUpdated(NvComputer* computer);
 
 signals:
+    // The set of computers changed without a particular computer to name.
+    void computerListChanged();
     void hostPlatformDetected(int requestId, QString address, int platform, int displayPolicy);
     void computerStateChanged(NvComputer* computer);
 
-    void authenticationCompleted(NvComputer* computer, QString error);
+    // rejection: 0 = not a credential refusal, 1 = PAM denied the credentials
+    void authenticationCompleted(NvComputer* computer, QString error, int rejection);
     void authenticationTakeoverRequested(NvComputer* computer, AuthenticationTakeover decision);
     void authenticationTrustRequested(NvComputer* computer, QString endpoint, QString previousKey,
                                       QString replacementKey, AuthenticationTakeover decision);
@@ -287,13 +366,18 @@ private slots:
 private:
     void saveHosts();
 
+    void retireBrokerHosts();
+
+    void rememberBrokerUsername(NvComputer* computer, const QString& username);
+
     void saveHost(NvComputer* computer);
 
     QHostAddress getBestGlobalAddressV6(QVector<QHostAddress>& addresses);
 
     void startPollingComputer(NvComputer* computer);
 
-    void rememberPlankReconnectCredentials(NvComputer* computer,
+    // False (and nothing stored) for a retired remote bookmark.
+    bool rememberPlankReconnectCredentials(NvComputer* computer,
                                                      QString username,
                                                      QString password);
 
@@ -303,7 +387,10 @@ private:
     int m_PollingRef;
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;
+    QVector<NvComputer*> m_RetiredBrokerHosts; // protected by m_Lock; freed at exit
+    QString m_BrokerTargetUuid; // protected by m_Lock
     QMutex m_ReconnectCredentialLock;
+    QSet<NvComputer*> m_RetiredForCredentials; // guarded by m_ReconnectCredentialLock
     QMap<NvComputer*, QPair<QString, QString>> m_ReconnectCredentials;
     QMap<QString, ComputerPollingEntry*> m_PollEntries;
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex
