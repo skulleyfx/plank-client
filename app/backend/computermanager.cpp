@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QSettings>
+#include <QDateTime>
 #include <QHostAddress>
 #include <QSize>
 #include <QUrl>
@@ -165,6 +166,7 @@ struct StreamBundle
     int autoMask = NvComputer::AUTO_ALL;
     bool twoScreens = false;
     bool layoutChosen = false;
+    QString importedFrom; // uuid of the saved bookmark these came from
 };
 
 // Caller holds computer.lock.
@@ -181,6 +183,7 @@ StreamBundle bundleFromComputer(const NvComputer& c)
     b.autoMask = c.plankAutoMask;
     b.twoScreens = c.plankTwoScreens;
     b.layoutChosen = c.plankHostLayoutChosen;
+    b.importedFrom = c.uuid;
     return b;
 }
 
@@ -241,6 +244,41 @@ bool loadExplicitBundle(const QString& hostId, StreamBundle& out)
     b.layoutChosen = true;
     out = b;
     return true;
+}
+
+void writeExplicitBundle(const QString& hostId, const StreamBundle& b)
+{
+    QSettings settings;
+    const QString prefix = brokerSettingsPrefix(hostId);
+    settings.setValue(prefix + QStringLiteral("scaling"), b.scaling);
+    settings.setValue(prefix + QStringLiteral("layout"), b.layout);
+    settings.setValue(prefix + QStringLiteral("vm1"), b.vm1);
+    settings.setValue(prefix + QStringLiteral("vm2"), b.vm2);
+    settings.setValue(prefix + QStringLiteral("profile"), b.profile);
+    settings.setValue(prefix + QStringLiteral("capture"), b.capture);
+    settings.setValue(prefix + QStringLiteral("auto-mask"), b.autoMask);
+    settings.setValue(prefix + QStringLiteral("bitrates"),
+                      StreamingPreferences::plankProfileBitratesToVariantList(b.bitrates));
+}
+
+// One-time import of a saved bookmark's settings into the broker entry, so
+// they stay with it when the bookmark is deleted. Only when the broker host
+// has no explicit settings yet. The bookmark's Auto mask is kept as it was
+// (old bookmarks have mask 0: every setting manual).
+void importBundleOnce(const QString& hostId, const StreamBundle& saved)
+{
+    if (!brokerHostIdUsable(hostId)) return;
+    StreamBundle existing;
+    if (loadExplicitBundle(hostId, existing)) return;
+    StreamBundle b = saved;
+    b.layoutChosen = true;
+    if (!bundleValid(b)) return;
+    writeExplicitBundle(hostId, b);
+    QSettings settings;
+    const QString prefix = brokerSettingsPrefix(hostId);
+    settings.setValue(prefix + QStringLiteral("imported-from"), saved.importedFrom);
+    settings.setValue(prefix + QStringLiteral("imported-at"),
+                      QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
 }
 
 // Caller holds the manager lock (read is enough).
@@ -477,11 +515,9 @@ void applyAutoChoice(NvComputer& c, const AutoChoice& a)
         c.plankCaptureSource = a.capture;
     }
     if (c.plankAutoMask & NvComputer::AUTO_RESOLUTION) {
-        if (a.capture == StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
-            // Not applicable to a Mac host: leave Auto for the resolution.
-            c.plankAutoMask &= ~NvComputer::AUTO_RESOLUTION;
-        }
-        else {
+        // A Mac host (ScreenCaptureKit) has one fixed display: skip the step
+        // but keep the Auto bit.
+        if (a.capture != StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
             c.plankVirtualMode1 = a.vm1;
         }
     }
@@ -1793,6 +1829,9 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
                          findSavedBundle(m_KnownHosts, {brokerName}, QString(), bundle)) {
                     source = 2;
                 }
+                if (source == 2) {
+                    importBundleOnce(hostId, bundle);
+                }
                 if (source > 1) {
                     applyBundle(bookmark, bundle);
                 }
@@ -1908,19 +1947,7 @@ bool ComputerManager::saveBrokerHostSettings(QString hostId, int scalingChoice,
         return false;
     }
 
-    {
-        QSettings settings;
-        const QString prefix = brokerSettingsPrefix(hostId);
-        settings.setValue(prefix + QStringLiteral("scaling"), b.scaling);
-        settings.setValue(prefix + QStringLiteral("layout"), b.layout);
-        settings.setValue(prefix + QStringLiteral("vm1"), b.vm1);
-        settings.setValue(prefix + QStringLiteral("vm2"), b.vm2);
-        settings.setValue(prefix + QStringLiteral("profile"), b.profile);
-        settings.setValue(prefix + QStringLiteral("capture"), b.capture);
-        settings.setValue(prefix + QStringLiteral("auto-mask"), b.autoMask);
-        settings.setValue(prefix + QStringLiteral("bitrates"),
-                          StreamingPreferences::plankProfileBitratesToVariantList(b.bitrates));
-    }
+    writeExplicitBundle(hostId, b);
 
     // A lease for this workstation that is already open takes them too.
     QReadLocker lock(&m_Lock);
@@ -1986,6 +2013,7 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer)
                 found = findSavedBundle(m_KnownHosts, QStringList(), serverUuid, bundle);
             }
             if (found) {
+                importBundleOnce(hostId, bundle);
                 applyBundle(computer, bundle);
                 QWriteLocker lock(&computer->lock);
                 computer->brokerSettingsSource = 2;

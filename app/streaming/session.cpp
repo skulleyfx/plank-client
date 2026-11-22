@@ -3862,7 +3862,7 @@ bool Session::startConnectionAsync(bool reconnecting,
 
         // The host took this capture/encoding combination: Auto tries it
         // first next time.
-        if (m_ComputerManager != nullptr) {
+        if (m_ComputerManager != nullptr && !m_JoinAsViewer) {
             m_ComputerManager->rememberWorkingCombination(m_Computer);
         }
 
