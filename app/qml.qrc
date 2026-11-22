@@ -2,6 +2,10 @@
     <qresource prefix="/">
         <file>gui/main.qml</file>
         <file>gui/PcView.qml</file>
+        <file>gui/BrokerView.qml</file>
+        <file>gui/BrokerBrand.qml</file>
+        <file>gui/BrokerHostSettingsDialog.qml</file>
+        <file>res/host-default.png</file>
         <file>gui/PlankCaptureSourceBox.qml</file>
         <file>gui/PlankHostLayoutBox.qml</file>
         <file>gui/PlankClientDisplayBox.qml</file>

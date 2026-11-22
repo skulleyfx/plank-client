@@ -11,6 +11,20 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+    // Set when a remote access workstation refused the stream settings.
+    property string brokerRejectedHostId : ""
+    // Set when Auto moved to another combination: connect again afterwards.
+    property string brokerRetryHostName : ""
+
+    function brokerSettingsRejected(hostId)
+    {
+        brokerRejectedHostId = hostId
+    }
+
+    function brokerAutoRetryRequested(hostName)
+    {
+        brokerRetryHostName = hostName
+    }
 
     function stageStarting(stage)
     {
@@ -97,8 +111,20 @@ Item {
             // the Qt UI is visible again to prevent losing
             // focus on the dialog.
             if (streamSegueErrorDialog.text) {
-                streamSegueErrorDialog.quitAfter = quitAfter
-                streamSegueErrorDialog.open()
+                if (brokerRejectedHostId !== "") {
+                    // Same message, with a button that opens the workstation's settings
+                    window.showBrokerSettingsRejected(brokerRejectedHostId, streamSegueErrorDialog.text)
+                    streamSegueErrorDialog.text = ""
+                }
+                else {
+                    streamSegueErrorDialog.quitAfter = quitAfter
+                    streamSegueErrorDialog.open()
+                }
+            }
+            else if (brokerRetryHostName !== "") {
+                // After this segue is gone, as if the workstation was picked again.
+                var retryName = brokerRetryHostName
+                Qt.callLater(function() { window.retryBrokerConnect(retryName) })
             }
         }
     }
@@ -127,6 +153,8 @@ Item {
         session.sessionCleanupWaitChanged.connect(sessionCleanupWaitChanged)
         session.activeSessionTakeoverRequested.connect(activeSessionTakeoverRequested)
         session.displayLaunchError.connect(displayLaunchError)
+        session.brokerSettingsRejected.connect(brokerSettingsRejected)
+        session.brokerAutoRetryRequested.connect(brokerAutoRetryRequested)
         session.displayLaunchWarning.connect(displayLaunchWarning)
         session.sessionFinished.connect(sessionFinished)
         session.readyForDeletion.connect(sessionReadyForDeletion)

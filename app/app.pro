@@ -112,6 +112,11 @@ SOURCES += \
     backend/hosttlsguard.cpp \
     backend/computermanager.cpp \
     backend/relaywakeclient.cpp \
+    backend/plankbrokerclient.cpp \
+    backend/brokerdevicekey.cpp \
+    backend/brokersessionstore.cpp \
+    gui/brokercontroller.cpp \
+    gui/brokerlayout.cpp \
     backend/internetconnectivity.cpp \
     cli/commandlineparser.cpp \
     cli/startstream.cpp \
@@ -148,6 +153,13 @@ HEADERS += \
     backend/hostrecovery.h \
     backend/computermanager.h \
     backend/relaywakeclient.h \
+    backend/plankautotune.h \
+    backend/plankbroker.h \
+    backend/plankbrokerclient.h \
+    backend/brokerdevicekey.h \
+    backend/brokersessionstore.h \
+    gui/brokercontroller.h \
+    gui/brokerlayout.h \
     cli/commandlineparser.h \
     cli/startstream.h \
     settings/streamingpreferences.h \

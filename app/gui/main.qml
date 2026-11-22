@@ -4,6 +4,7 @@ import QtQuick.Layouts 1.3
 import QtQuick.Window 2.2
 import QtQuick.Controls.Material 2.2
 
+import BrokerController 1.0
 import ComputerManager 1.0
 import StreamingPreferences 1.0
 import SystemProperties 1.0
@@ -27,9 +28,21 @@ ApplicationWindow {
     Material.primary: theme.chrome
     Material.accent: theme.accent
 
+    // Last top-level page the user chose ("pc" or "broker"); recorded only on
+    // explicit navigation (Remote access button, leaving it with back).
+    property string startPage: BrokerController.lastPage()
+
     Component.onCompleted: {
         // The PLANK launcher is always a normal desktop window.
         window.show()
+
+        // Reopen the page used last: Remote access only on a normal start
+        // (never for command-line streams) and only when a broker is set up.
+        // The PC list stays underneath, as the lease flow expects.
+        if (initialView === "qrc:/gui/PcView.qml" && startPage === "broker" &&
+                BrokerController.configured) {
+            navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+        }
 
         // Display any modal dialogs for configuration warnings
         if (SystemProperties.isWow64) {
@@ -65,6 +78,43 @@ ApplicationWindow {
 
     function goBack() {
         stackView.pop()
+    }
+
+    // The user leaving Remote access (back button) returns to the PC list and
+    // that is remembered; programmatic pops (lease flow) use goBack().
+    function userGoBack() {
+        if (qmltypeof(stackView.currentItem, "BrokerView")) {
+            BrokerController.setLastPage("pc")
+        }
+        goBack()
+    }
+
+    function showBrokerSettingsRejected(hostId, message) {
+        brokerSettingsRejectedDialog.hostId = hostId
+        brokerSettingsRejectedDialog.text = message
+        brokerSettingsRejectedDialog.open()
+    }
+
+    // Go to Remote access and open the stream settings of one workstation.
+    function openBrokerHostSettings(hostId) {
+        navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+        Qt.callLater(function() {
+            var view = stackView.find(function(item) { return qmltypeof(item, "BrokerView") })
+            if (view !== null) {
+                view.openHostSettings(hostId)
+            }
+        })
+    }
+
+    // The workstation refused the stream settings and Auto picked the next
+    // combination: connect to the same lease again (StreamSegue, after the
+    // failed session has finished).
+    function retryBrokerConnect(hostName) {
+        var pcView = stackView.find(function(item) { return qmltypeof(item, "PcView") })
+        if (pcView !== null) {
+            stackView.pop(pcView)
+            pcView.connectBrokerHost(hostName)
+        }
     }
 
     StackView {
@@ -232,7 +282,7 @@ ApplicationWindow {
 
                 iconSource: "qrc:/res/arrow_left.svg"
 
-                onClicked: goBack()
+                onClicked: userGoBack()
 
                 Keys.onDownPressed: {
                     stackView.currentItem.forceActiveFocus(Qt.TabFocus)
@@ -291,6 +341,27 @@ ApplicationWindow {
             }
 
             NavigableToolButton {
+                id: remoteButton
+                visible: qmltypeof(stackView.currentItem, "PcView")
+
+                iconSource: "qrc:/res/baseline-lock-24px.svg"
+
+                ToolTip.delay: 1000
+                ToolTip.timeout: 3000
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Remote access")
+
+                onClicked: {
+                    BrokerController.setLastPage("broker")
+                    navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+                }
+
+                Keys.onDownPressed: {
+                    stackView.currentItem.forceActiveFocus(Qt.TabFocus)
+                }
+            }
+
+            NavigableToolButton {
                 id: settingsButton
 
                 iconSource:  "qrc:/res/settings.svg"
@@ -313,6 +384,74 @@ ApplicationWindow {
                 ToolTip.text: qsTr("Settings") + (settingsShortcut.nativeText ? (" ("+settingsShortcut.nativeText+")") : "")
             }
         }
+    }
+
+    // Remote access (broker) lifecycle lives here, at application level, so it
+    // does not depend on the BrokerView page staying on the stack.
+    Connections {
+        target: BrokerController
+
+        function onLeaseGranted(hostId, endpoint, port, hostName, hostCertSha256) {
+            // Transient bookmark pinned to the host certificate the broker
+            // vouched for (not shown in the PC list), then straight on to the
+            // normal workstation sign-in, as if its row had been clicked.
+            var problem = ComputerManager.addBrokerHost(hostId, endpoint, port, hostName, hostCertSha256)
+            if (problem !== "") {
+                if (qmltypeof(stackView.currentItem, "BrokerView")) {
+                    goBack()
+                }
+                brokerInfoDialog.text = problem
+                brokerInfoDialog.open()
+                return
+            }
+
+            // BrokerView may sit on top of another page (Settings); go back to
+            // the PC list unless a stream is running, never leave the lease unnoticed.
+            var streaming = stackView.find(function(item) { return qmltypeof(item, "StreamSegue") })
+            var pcView = stackView.find(function(item) { return qmltypeof(item, "PcView") })
+            if (streaming === null && pcView !== null) {
+                stackView.pop(pcView)
+                pcView.connectBrokerHost(hostName)
+            } else {
+                if (qmltypeof(stackView.currentItem, "BrokerView")) {
+                    goBack()
+                }
+                brokerInfoDialog.text = qsTr("%1 is ready. Close the current session, then pick it again in Remote access.").arg(hostName)
+                brokerInfoDialog.open()
+            }
+        }
+
+        function onLeaseEnded() {
+            ComputerManager.removeBrokerHosts()
+        }
+
+        function onSessionEnded() {
+            ComputerManager.removeBrokerHosts()
+        }
+
+        function onNoticeRaised(message) {
+            brokerInfoDialog.text = message
+            brokerInfoDialog.open()
+        }
+    }
+
+    // Neutral information dialog (no error icon) for remote access messages.
+    NavigableMessageDialog {
+        id: brokerInfoDialog
+        standardButtons: Dialog.Ok
+        imageSrc: "qrc:/res/baseline-check_circle_outline-24px.svg"
+    }
+
+    // A remote access workstation refused the stream settings: the message
+    // and a button that opens that workstation's settings in Remote access.
+    NavigableMessageDialog {
+        id: brokerSettingsRejectedDialog
+        property string hostId: ""
+        standardButtons: Dialog.Yes | Dialog.No
+        acceptButtonText: qsTr("Open settings")
+        rejectButtonText: qsTr("Close")
+        imageSrc: "qrc:/res/baseline-error_outline-24px.svg"
+        onAccepted: window.openBrokerHostSettings(hostId)
     }
 
     ErrorMessageDialog {

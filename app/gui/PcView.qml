@@ -46,16 +46,90 @@ CenteredGridView {
         ComputerManager.computerAddCompleted.disconnect(addComplete)
     }
 
-    function authenticationComplete(error, pcIndex)
+    function authenticationComplete(error, pcIndex, rejection)
     {
         authenticationTakeoverDialog.close()
         hostTrustDialog.close()
         loginDialog.close()
         if (error !== undefined) {
+            // Only a plain PAM wrong-password denial asks again, for the same
+            // workstation (same lease) with the username kept, until Cancel.
+            // TLS/pin failures, a retired remote connection and everything
+            // after the password check use the normal error dialog.
+            if (rejection === 1 && pcIndex >= 0) {
+                loginDialog.pcIndex = pcIndex
+                loginDialog.pcKey = computerModel.computerKey(pcIndex)
+                loginDialog.errorText = qsTr("Wrong username or password. Try again.")
+                loginDialog.retryUsername = loginDialog.typedUsername
+                loginDialog.open()
+                return
+            }
             errorDialog.text = error
             errorDialog.open()
         } else {
             launchPlankDesktop(pcIndex)
+        }
+    }
+
+    function openLoginDialog(pcIndex)
+    {
+        loginDialog.pcIndex = pcIndex
+        loginDialog.pcKey = computerModel.computerKey(pcIndex)
+        loginDialog.errorText = ""
+        loginDialog.retryUsername = ""
+        loginDialog.open()
+    }
+
+    // Remote access: connect to the workstation the broker just granted a
+    // lease for, exactly as if its row had been clicked. The transient
+    // bookmark is not in the list, so it is addressed by the model's
+    // brokerTargetIndex(); it may need a moment to answer its first poll.
+    property int brokerWaitTicks: 0
+    property string brokerWaitName: ""
+
+    function connectBrokerHost(name)
+    {
+        brokerWaitName = name
+        brokerWaitTicks = 0
+        brokerConnectDialog.message = qsTr("Connecting to %1...").arg(name)
+        brokerConnectDialog.open()
+        brokerConnectTimer.restart()
+    }
+
+    function brokerConnectFailed(message)
+    {
+        brokerConnectTimer.stop()
+        brokerConnectDialog.close()
+        errorDialog.text = message
+        errorDialog.open()
+    }
+
+    Timer {
+        id: brokerConnectTimer
+        interval: 250
+        repeat: true
+        onTriggered: {
+            var pcIndex = computerModel.brokerTargetIndex()
+            if (pcIndex < 0) {
+                // Signed out or the lease ended while waiting: nothing to report.
+                brokerConnectTimer.stop()
+                brokerConnectDialog.close()
+                return
+            }
+            var state = computerModel.connectState(pcIndex)
+            if (state >= 2) {
+                brokerConnectTimer.stop()
+                brokerConnectDialog.close()
+                if (state === 3) {
+                    launchPlankDesktop(pcIndex)
+                }
+                else {
+                    openLoginDialog(pcIndex)
+                }
+            }
+            else if (++brokerWaitTicks >= 60) {
+                brokerConnectFailed(qsTr("%1 did not answer. Check that the workstation is on and try again.").arg(brokerWaitName))
+            }
         }
     }
 
@@ -102,6 +176,13 @@ CenteredGridView {
             authenticationTakeoverDialog.close()
             hostTrustDialog.close()
             loginDialog.close()
+        })
+        // A list reset can retire the workstation the sign-in dialog is for
+        // (lease ended, bookmark removed): close it instead of leaving it stale.
+        model.modelReset.connect(function() {
+            if (loginDialog.visible && model.indexOfComputerKey(loginDialog.pcKey) < 0) {
+                loginDialog.close()
+            }
         })
         model.relayWakeCompleted.connect(function(error) {
             if (error !== undefined) {
@@ -294,6 +375,7 @@ CenteredGridView {
                     visible: model.manualBookmark
                     onTriggered: {
                         editBookmarkDialog.pcIndex = index
+                        editBookmarkDialog.pcKey = computerModel.computerKey(index)
                         editBookmarkDialog.originalAddress = model.address
                         editBookmarkDialog.originalNickname = model.name
                         editBookmarkDialog.scalingIndex =
@@ -317,6 +399,7 @@ CenteredGridView {
                     text: qsTr("Rename PC")
                     onTriggered: {
                         renamePcDialog.pcIndex = index
+                        renamePcDialog.pcKey = computerModel.computerKey(index)
                         renamePcDialog.originalName = model.name
                         renamePcDialog.open()
                     }
@@ -327,6 +410,7 @@ CenteredGridView {
                     text: qsTr("Delete PC")
                     onTriggered: {
                         deletePcDialog.pcIndex = index
+                        deletePcDialog.pcKey = computerModel.computerKey(index)
                         deletePcDialog.pcName = model.name
                         deletePcDialog.open()
                     }
@@ -340,8 +424,7 @@ CenteredGridView {
                     launchPlankDesktop(index)
                 }
                 else {
-                    loginDialog.pcIndex = index
-                    loginDialog.open()
+                    openLoginDialog(index)
                 }
             } else if (!model.online) {
                 // Using open() here because it may be activated by keyboard
@@ -376,6 +459,7 @@ CenteredGridView {
 
         Keys.onDeletePressed: {
             deletePcDialog.pcIndex = index
+            deletePcDialog.pcKey = computerModel.computerKey(index)
             deletePcDialog.pcName = model.name
             deletePcDialog.open()
         }
@@ -401,13 +485,19 @@ CenteredGridView {
     NavigableDialog {
         id: loginDialog
         property int pcIndex: -1
+        property string pcKey: ""
+        // Set by authenticationComplete() when asking again after a failure.
+        property string errorText: ""
+        property string retryUsername: ""
+        property string typedUsername: ""
         title: qsTr("Sign in to workstation")
         modal: true
         closePolicy: Popup.CloseOnEscape
         standardButtons: Dialog.Ok | Dialog.Cancel
 
         onOpened: {
-            usernameField.text = computerModel.rememberedUsername(pcIndex)
+            usernameField.text = retryUsername !== "" ? retryUsername :
+                                                        computerModel.rememberedUsername(pcIndex)
             passwordField.clear()
             if (usernameField.text)
                 passwordField.forceActiveFocus()
@@ -418,9 +508,24 @@ CenteredGridView {
             usernameField.clear()
             passwordField.clear()
         }
+        onRejected: {
+            errorText = ""
+            retryUsername = ""
+        }
         onAccepted: {
+            errorText = ""
+            retryUsername = ""
             if (usernameField.text && passwordField.text) {
-                computerModel.authenticateComputer(pcIndex, usernameField.text,
+                typedUsername = usernameField.text
+                // The list can be reset while the dialog is open (a lease
+                // ends): find the workstation again by identity, not by row.
+                var target = computerModel.indexOfComputerKey(pcKey)
+                if (target < 0) {
+                    errorDialog.text = qsTr("The workstation is no longer available.")
+                    errorDialog.open()
+                    return
+                }
+                computerModel.authenticateComputer(target, usernameField.text,
                                                    passwordField.text)
             }
         }
@@ -430,6 +535,13 @@ CenteredGridView {
 
             Label {
                 text: qsTr("Use your workstation operating-system account.")
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
+            Label {
+                visible: loginDialog.errorText !== ""
+                text: loginDialog.errorText
+                color: theme.danger
                 wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
@@ -460,8 +572,36 @@ CenteredGridView {
     }
 
     NavigableDialog {
+        id: brokerConnectDialog
+        property string message: ""
+        title: qsTr("Connecting")
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        standardButtons: Dialog.Cancel
+
+        onRejected: brokerConnectTimer.stop()
+
+        ColumnLayout {
+            spacing: 12
+
+            BusyIndicator {
+                running: brokerConnectDialog.visible
+                Layout.alignment: Qt.AlignHCenter
+            }
+            Label {
+                text: brokerConnectDialog.message
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                Layout.fillWidth: true
+                Layout.preferredWidth: 360
+            }
+        }
+    }
+
+    NavigableDialog {
         id: editBookmarkDialog
         property int pcIndex: -1
+        property string pcKey: ""
         property string originalAddress: ""
         property string originalNickname: ""
         property int scalingIndex: 0
@@ -572,7 +712,7 @@ CenteredGridView {
             profileBitratesKbps = []
         }
         onAccepted: {
-            if (!computerModel.editComputerBookmark(pcIndex,
+            if (!computerModel.editComputerBookmark(computerModel.indexOfComputerKey(pcKey),
                                                     editAddressText.text.trim(),
                                                     editNicknameText.text.trim(),
                                                     editScalingChoice.currentIndex,
@@ -801,12 +941,13 @@ CenteredGridView {
         id: deletePcDialog
         // don't allow edits to the rest of the window while open
         property int pcIndex : -1
+        property string pcKey : ""
         property string pcName : ""
         text: qsTr("Are you sure you want to remove '%1'?").arg(pcName)
         standardButtons: Dialog.Yes | Dialog.No
 
         onAccepted: {
-            computerModel.deleteComputer(pcIndex)
+            computerModel.deleteComputer(computerModel.indexOfComputerKey(pcKey))
         }
     }
 
@@ -815,6 +956,7 @@ CenteredGridView {
         property string label: qsTr("Enter the new name for this PC:")
         property string originalName
         property int pcIndex : -1;
+        property string pcKey : ""
 
         standardButtons: Dialog.Ok | Dialog.Cancel
 
@@ -829,7 +971,10 @@ CenteredGridView {
 
         onAccepted: {
             if (editText.text) {
-                computerModel.renameComputer(pcIndex, editText.text)
+                var renameTarget = computerModel.indexOfComputerKey(pcKey)
+                if (renameTarget >= 0) {
+                    computerModel.renameComputer(renameTarget, editText.text)
+                }
             }
         }
 
