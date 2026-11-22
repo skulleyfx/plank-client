@@ -113,8 +113,6 @@ SOURCES += \
     backend/computermanager.cpp \
     backend/relaywakeclient.cpp \
     backend/plankbrokerclient.cpp \
-    backend/brokerdevicekey.cpp \
-    backend/brokersessionstore.cpp \
     gui/brokercontroller.cpp \
     gui/brokerlayout.cpp \
     backend/internetconnectivity.cpp \
@@ -136,6 +134,22 @@ SOURCES += \
     wm.cpp
 
 macx: HEADERS += macapplication.h
+
+# Broker device key and session store: one implementation per platform
+# (brokerdevicekey.h / brokersessionstore.h). The macOS build keeps both in
+# the login keychain; elsewhere (Linux) sessions are unbound and not persisted.
+macx {
+    # Objective-C++ (.mm) in SOURCES, like the VideoToolbox renderers.
+    SOURCES += \
+        backend/brokerdevicekey_mac.mm \
+        backend/brokersessionstore_mac.mm
+    HEADERS += backend/brokerkeychain_mac.h
+    LIBS += -framework Security -framework CoreFoundation
+} else {
+    SOURCES += \
+        backend/brokerdevicekey_other.cpp \
+        backend/brokersessionstore_other.cpp
+}
 
 HEADERS += \
     backend/authenticationtakeover.h \

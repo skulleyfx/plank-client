@@ -4,24 +4,23 @@
 #include <QDebug>
 #include <cstring>
 #include <utility>
-#ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <ncrypt.h>
 #include <bcrypt.h>
-#endif
+
+// Windows implementation (CNG). Built only on win32; see brokerdevicekey.h.
 
 namespace BrokerDeviceKey {
 
 // Generation 1 keeps the original name; a key whose properties are wrong is
 // left alone and a new one is created under the next generation's name.
-QString WindowsKey::keyName(const QString& authority, int generation)
+QString DeviceKey::keyName(const QString& authority, int generation)
 {
     return QStringLiteral("la.instinctual.PLANK.Client.device-proof.v%1.").arg(generation) +
             QString::fromLatin1(QCryptographicHash::hash(authority.trimmed().toLower().toUtf8(),
                                                          QCryptographicHash::Sha256).toHex());
 }
 
-#ifdef Q_OS_WIN
 namespace {
 struct Handle {
     NCRYPT_HANDLE value = 0;
@@ -118,7 +117,7 @@ SECURITY_STATUS openKey(const QString& authority, Handle& provider, Handle& key,
 {
     bool sawBad = false;
     for (int generation = 1; generation <= MaxGeneration; ++generation) {
-        const QString name = WindowsKey::keyName(authority, generation);
+        const QString name = DeviceKey::keyName(authority, generation);
         const auto* nativeName = reinterpret_cast<const wchar_t*>(name.utf16());
         bool exists = false;
         for (const wchar_t* providerName : Providers) {
@@ -143,11 +142,9 @@ SECURITY_STATUS openKey(const QString& authority, Handle& provider, Handle& key,
     return create ? NTE_BAD_KEY : (sawBad ? NTE_BAD_KEY : NTE_NOT_FOUND);
 }
 }
-#endif
 
-QString WindowsKey::publicKey() const
+QString DeviceKey::publicKey() const
 {
-#ifdef Q_OS_WIN
     Handle provider, key;
     const auto status = openKey(m_Authority, provider, key, true);
     if (status != ERROR_SUCCESS) {
@@ -156,15 +153,11 @@ QString WindowsKey::publicKey() const
     }
     // openKey already validated the key (properties and P-256 public blob).
     return QString::fromLatin1(publicSpki(key.value, true).toBase64());
-#else
-    return {};
-#endif
 }
 
-PlankBrokerClient::DeviceSignature WindowsKey::sign(const QByteArray& message) const
+PlankBrokerClient::DeviceSignature DeviceKey::sign(const QByteArray& message) const
 {
     using Signature = PlankBrokerClient::DeviceSignature;
-#ifdef Q_OS_WIN
     if (message.isEmpty()) return {Signature::Failed, {}};
     Handle provider, key;
     const auto status = openKey(m_Authority, provider, key, false);
@@ -184,22 +177,13 @@ PlankBrokerClient::DeviceSignature WindowsKey::sign(const QByteArray& message) c
     const QByteArray der = PlankBroker::ecdsaDer(raw);
     return der.isEmpty() ? Signature{Signature::Failed, {}} :
                            Signature{Signature::Signed, QString::fromLatin1(der.toBase64())};
-#else
-    Q_UNUSED(message)
-    return {Signature::NoKey, {}};
-#endif
 }
 
 void applyDeviceHooks(PlankBrokerClient::Config& config, bool withSigner)
 {
-#ifdef Q_OS_WIN
-    const WindowsKey key(QStringLiteral("%1:%2").arg(config.host.trimmed().toLower()).arg(config.port));
+    const DeviceKey key(QStringLiteral("%1:%2").arg(config.host.trimmed().toLower()).arg(config.port));
     config.devicePublicKey = [key]() { return key.publicKey(); };
     if (withSigner) config.deviceSigner = [key](const QByteArray& message) { return key.sign(message); };
-#else
-    Q_UNUSED(config)
-    Q_UNUSED(withSigner)
-#endif
 }
 
 }
