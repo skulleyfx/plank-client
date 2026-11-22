@@ -273,135 +273,204 @@ Item {
                 }
             }
 
-            // Signed in: header with the SFX mark
-            RowLayout {
-                Layout.fillWidth: true
-                visible: BrokerController.signedIn
-                spacing: theme.spaceMedium
-
-                Image {
-                    visible: false
-                    sourceSize.width: 64
-                    sourceSize.height: 64
-                    Layout.preferredWidth: 36
-                    Layout.preferredHeight: 36
-                    smooth: true
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 0
-                    BrandLabel {
-                        text: qsTr("PLANK Remote access")
-                        font.pointSize: 14
-                        font.weight: Font.Light
-                        font.letterSpacing: 1
-                    }
-                    BrandLabel {
-                        text: qsTr("Signed in as %1").arg(BrokerController.username)
-                        color: brand.mutedText
-                        elide: Label.ElideRight
-                        Layout.fillWidth: true
-                    }
-                }
-                BrandButton {
-                    primary: false
-                    text: qsTr("Refresh")
-                    enabled: !BrokerController.busy
-                    onClicked: BrokerController.refreshHosts()
-                }
-                BrandButton {
-                    primary: false
-                    text: qsTr("Sign out")
-                    onClicked: BrokerController.signOut()
-                }
-            }
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                visible: BrokerController.signedIn
-                color: brand.hairline
-            }
-
-            BrandLabel {
-                visible: BrokerController.signedIn && BrokerController.hosts.length === 0 && !BrokerController.busy
-                text: qsTr("No workstations are assigned to you.")
-                color: brand.mutedText
-            }
-
-            Repeater {
-                model: BrokerController.signedIn ? BrokerController.hosts : []
-
-                delegate: Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 72
-                    color: "transparent"
-                    border.width: 1
-                    border.color: brand.hairline
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: theme.spaceMedium
-                        anchors.rightMargin: theme.spaceMedium
-                        spacing: theme.spaceMedium
-
-                        Image {
-                            Layout.preferredWidth: 48
-                            Layout.preferredHeight: 48
-                            // falls back to the default picture when the cached file fails to load
-                            property bool loadFailed: false
-                            source: (modelData.image && !loadFailed) ? modelData.image : "qrc:/res/host-default.png"
-                            onStatusChanged: if (status === Image.Error && source != "qrc:/res/host-default.png") loadFailed = true
-                            sourceSize: Qt.size(96, 96)
-                            fillMode: Image.PreserveAspectFit
-                            asynchronous: true
-                            cache: true
-                        }
-                        // gold dot = online, grey = offline
-                        Rectangle {
-                            width: 10
-                            height: 10
-                            radius: 5
-                            color: modelData.online ? brand.gold : brand.offlineDot
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 0
-                            BrandLabel {
-                                text: modelData.name
-                                font.bold: true
-                                elide: Label.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            BrandLabel {
-                                text: modelData.state + (modelData.online || modelData.reason === "" ? "" : " (" + modelData.reason + ")")
-                                color: brand.mutedText
-                                elide: Label.ElideRight
-                                Layout.fillWidth: true
-                            }
-                        }
-                        BrandButton {
-                            text: BrokerController.leaseHostId === modelData.id ? qsTr("Reconnect") : qsTr("Connect")
-                            enabled: modelData.online && modelData.connectable && !BrokerController.busy
-                            onClicked: BrokerController.connectHost(modelData.id)
-                        }
-                    }
-                }
-            }
-
             BusyIndicator {
                 Layout.alignment: Qt.AlignHCenter
-                visible: BrokerController.busy
+                visible: !BrokerController.signedIn && BrokerController.busy
                 running: visible
             }
 
             BrandLabel {
                 Layout.fillWidth: true
-                visible: brokerView.statusText !== ""
+                visible: !BrokerController.signedIn && brokerView.statusText !== ""
                 text: brokerView.statusText
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter
                 color: brokerView.statusIsError ? brand.errorText : brand.mutedText
+            }
+        }
+    }
+
+    // Signed in: header + responsive grid of workstation tiles
+    ColumnLayout {
+        id: signedInView
+        anchors.fill: parent
+        anchors.margins: theme.spaceLarge
+        spacing: theme.spaceMedium
+        visible: BrokerController.signedIn
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: theme.spaceMedium
+
+            Image {
+                visible: false
+                sourceSize.width: 64
+                sourceSize.height: 64
+                Layout.preferredWidth: 36
+                Layout.preferredHeight: 36
+                smooth: true
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 0
+                BrandLabel {
+                    text: qsTr("PLANK Remote access")
+                    font.pointSize: 14
+                    font.weight: Font.Light
+                    font.letterSpacing: 1
+                }
+                BrandLabel {
+                    text: qsTr("Signed in as %1").arg(BrokerController.username)
+                    color: brand.mutedText
+                    elide: Label.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+            BrandButton {
+                primary: false
+                text: qsTr("Refresh")
+                enabled: !BrokerController.busy
+                onClicked: BrokerController.refreshHosts()
+            }
+            BrandButton {
+                primary: false
+                text: qsTr("Sign out")
+                onClicked: BrokerController.signOut()
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 1
+            color: brand.hairline
+        }
+
+        BrandLabel {
+            visible: BrokerController.hosts.length === 0 && !BrokerController.busy
+            text: qsTr("No workstations are assigned to you.")
+            color: brand.mutedText
+        }
+
+        BusyIndicator {
+            Layout.alignment: Qt.AlignHCenter
+            visible: BrokerController.busy
+            running: visible
+        }
+
+        BrandLabel {
+            Layout.fillWidth: true
+            visible: brokerView.statusText !== ""
+            text: brokerView.statusText
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            color: brokerView.statusIsError ? brand.errorText : brand.mutedText
+        }
+
+        GridView {
+            id: hostGrid
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            focus: true
+            keyNavigationEnabled: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar {}
+
+            readonly property real targetCellWidth: 260
+            readonly property int columns: Math.max(1, Math.floor(width / targetCellWidth))
+            // Reflows with the window: the whole width is shared between the columns
+            cellWidth: Math.floor(width / columns)
+            // picture is square and fills the tile width; ~84 px below for text
+            cellHeight: cellWidth + 84
+
+            model: BrokerController.signedIn ? BrokerController.hosts : []
+
+            function connectCurrent() {
+                if (currentItem) {
+                    currentItem.activate()
+                }
+            }
+            Keys.onReturnPressed: connectCurrent()
+            Keys.onEnterPressed: connectCurrent()
+            Keys.onSpacePressed: connectCurrent()
+
+            delegate: Item {
+                id: tile
+                width: hostGrid.cellWidth
+                height: hostGrid.cellHeight
+
+                readonly property bool canConnect: modelData.online && modelData.connectable && !BrokerController.busy
+                readonly property bool isCurrent: GridView.isCurrentItem && hostGrid.activeFocus
+
+                function activate() {
+                    if (canConnect) {
+                        BrokerController.connectHost(modelData.id)
+                    }
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: theme.spaceSmall
+                    color: tileMouse.containsMouse && tile.canConnect ? Qt.rgba(1, 1, 1, 0.05) : "transparent"
+                    border.width: tile.isCurrent ? 2 : 1
+                    border.color: tile.isCurrent ? brand.gold : brand.hairline
+                    opacity: tile.canConnect ? 1 : 0.6
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.margins: theme.spaceMedium
+                        spacing: theme.spaceSmall
+
+                        Image {
+                            id: hostImage
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: width
+                            // falls back to the default picture when the cached file fails to load
+                            property bool loadFailed: false
+                            source: (modelData.image && !loadFailed) ? modelData.image : "qrc:/res/host-default.png"
+                            onStatusChanged: if (status === Image.Error && source != "qrc:/res/host-default.png") loadFailed = true
+                            sourceSize: Qt.size(512, 512)
+                            fillMode: Image.PreserveAspectFit
+                            asynchronous: true
+                            cache: true
+                        }
+                        BrandLabel {
+                            Layout.fillWidth: true
+                            text: modelData.name
+                            font.bold: true
+                            elide: Label.ElideRight
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.spaceSmall
+                            // gold dot = online, grey = offline
+                            Rectangle {
+                                Layout.preferredWidth: 10
+                                Layout.preferredHeight: 10
+                                radius: 5
+                                color: modelData.online ? brand.gold : brand.offlineDot
+                            }
+                            BrandLabel {
+                                Layout.fillWidth: true
+                                text: modelData.state + (modelData.online || modelData.reason === "" ? "" : " (" + modelData.reason + ")")
+                                color: brand.mutedText
+                                elide: Label.ElideRight
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        id: tileMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: tile.canConnect ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            hostGrid.currentIndex = index
+                            hostGrid.forceActiveFocus()
+                            tile.activate()
+                        }
+                    }
+                }
             }
         }
     }
