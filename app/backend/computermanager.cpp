@@ -1391,7 +1391,7 @@ void ComputerManager::authenticateHost(NvComputer* computer, QString username,
     Q_ASSERT(QThread::currentThread() == qApp->thread());
     // Settings on Auto (remote access) must be resolved before sign-in: a
     // Mac host prepares its display for the chosen profile while signing in.
-    prepareStreamSettings(computer);
+    prepareStreamSettings(computer, false);
     const auto clientOutputs = ClientDisplays::snapshot();
     ClientDisplays::Selection clientSelection;
     {
@@ -1949,7 +1949,7 @@ void ComputerManager::resetBrokerHostSettings(QString hostId)
     settings.remove(brokerSettingsPrefix(hostId).chopped(1));
 }
 
-void ComputerManager::prepareStreamSettings(NvComputer* computer)
+void ComputerManager::prepareStreamSettings(NvComputer* computer, bool beforeSession)
 {
     if (computer == nullptr) {
         return;
@@ -1965,8 +1965,11 @@ void ComputerManager::prepareStreamSettings(NvComputer* computer)
         }
         if (computer->plankAutoRetryPending) {
             // The failed session already moved Auto to the next combination
-            // for this replacement connect: keep it.
-            computer->plankAutoRetryPending = false;
+            // for this replacement connect: keep it (through a sign-in too,
+            // until the replacement Session is created).
+            if (beforeSession) {
+                computer->plankAutoRetryPending = false;
+            }
             return;
         }
         flags = computer->plankFeatureFlags;

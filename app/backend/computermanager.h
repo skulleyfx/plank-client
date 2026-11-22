@@ -279,7 +279,9 @@ public:
     // UI thread, before sign-in and before a Session is created for the
     // computer: finishes inheriting by host uuid and resolves every setting
     // that is on Auto (only broker bookmarks use Auto on this line).
-    void prepareStreamSettings(NvComputer* computer);
+    // beforeSession is false for the call at sign-in, which leaves a pending
+    // Auto fallback for the Session that follows.
+    void prepareStreamSettings(NvComputer* computer, bool beforeSession = true);
 
     // What Auto would choose now, as text; empty when nothing is on Auto.
     QString autoPreviewSummary(NvComputer* computer);
