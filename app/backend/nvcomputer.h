@@ -117,6 +117,45 @@ public:
     };
 
     // Ephemeral traits
+    // True for a bookmark created from a broker lease (remote access). It
+    // names a leased relay port that changes with every connect, so it is
+    // never written to the saved host list.
+    bool brokerLease = false;
+    // Hex SHA-256 of the host's TLS leaf certificate as vouched for by the
+    // broker (host_cert_sha256); empty for ordinary bookmarks. Never saved.
+    QString brokerHostCertSha256;
+    // The broker host id this lease bookmark belongs to; never saved.
+    QString brokerHostId;
+    // Set (under the computer lock) when the bookmark is retired: nothing may
+    // be stored on it any more (tokens, credentials).
+    bool brokerRetired = false;
+    // Where the stream settings of a broker bookmark came from: 0 not yet
+    // resolved, 1 Auto, 2 inherited from a saved bookmark, 3 the user's
+    // per-workstation settings. Never saved.
+    int brokerSettingsSource = 0;
+    // Settings that follow "Auto (recommended)" instead of the stored value
+    // (bits of PlankAutoFlag). Only broker bookmarks use Auto in this Client
+    // line; saved bookmarks keep 0 (every setting manual) and it is not
+    // serialized.
+    enum PlankAutoFlag
+    {
+        AUTO_CAPTURE = 1,
+        AUTO_PROFILE = 2,
+        AUTO_RESOLUTION = 4,
+        AUTO_BITRATE = 8,
+        AUTO_ALL = 15
+    };
+    int plankAutoMask = 0;
+    // What Auto chose at the last connect, for display. plankAutoAttempt
+    // counts 400-refusal fallbacks this connect; plankAutoRetryPending keeps a
+    // fallback chosen by the failed session for the replacement session.
+    QString plankAutoSummary;
+    int plankAutoAttempt = 0;
+    bool plankAutoRetryPending = false;
+    // The combination that last worked for this workstation (tried first by
+    // Auto); -1 when there is none.
+    int plankAutoPreferredProfile = -1;
+    int plankAutoPreferredCapture = -1;
     ComputerState state;
     AuthorizationState authorizationState;
     NvAddress activeAddress;

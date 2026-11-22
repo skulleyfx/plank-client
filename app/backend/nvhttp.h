@@ -67,6 +67,16 @@ private:
     QByteArray m_StatusMessage;
 };
 
+// The host's PAM conversation ended in "denied": the credentials (or the
+// second factor) were refused. Distinct from every other 401 so the UI only
+// offers a password retry for this case.
+class PlankCredentialsRejectedException : public GfeHttpResponseException
+{
+public:
+    PlankCredentialsRejectedException() :
+        GfeHttpResponseException(401, "Operating-system authentication failed") {}
+};
+
 class QtNetworkReplyException : public std::exception
 {
 public:
@@ -173,6 +183,21 @@ public:
     void setAddress(NvAddress address);
 
     void setPlankSessionToken(QString sessionToken, QByteArray identityKey);
+
+    // Remote access (broker lease): require the TLS leaf certificate of this
+    // host to hash (SHA-256 over the DER) to this lower-case hex value, in
+    // every request, before any credential or token is sent. The broker
+    // vouches for the host, so the local trust-on-first-use store is neither
+    // consulted nor written for a pinned endpoint. An empty value clears the
+    // pin; a malformed one matches nothing.
+    void setPinnedCertificateSha256(const QString& sha256Hex);
+    bool isCertificatePinned() const { return !m_PinnedCertificateSha256.isEmpty(); }
+
+    // Endpoints that were leased by the broker. Any NvHTTP created for
+    // address:port picks the pin up in setAddress(), including the
+    // address-only instances used for polling and sign-in. Thread safe.
+    static void registerPinnedEndpoint(const NvAddress& address, const QString& sha256Hex);
+    static void unregisterPinnedEndpoint(const NvAddress& address);
     void setTrustAddress(NvAddress address);
     QByteArray hostIdentityKey() const { return m_IdentityKey; }
     void setTrustPrompt(std::function<bool(const HostIdentityChangedException&)> prompt) {
@@ -242,6 +267,11 @@ private:
     void waitForRequestPermission(bool authenticating = false);
     void establishHostTrust(AuthenticationIntent intent);
     void checkTlsGuard(const HostTlsGuard& guard);
+    // A broker-pinned endpoint is checked against the pin only (Observe).
+    HostTlsGuard::Mode guardMode(HostTlsGuard::Mode requested) const;
+    // The leaf digest the guard must see: the broker pin, a caller's pin, or
+    // a digest nothing matches when both are set and differ.
+    QByteArray expectedLeaf(const QByteArray& requested = QByteArray()) const;
 
     QNetworkReply*
     openConnection(QUrl baseUrl,
@@ -266,4 +296,5 @@ private:
     QByteArray m_IdentityKey;
     std::function<bool(const HostIdentityChangedException&)> m_TrustPrompt;
     std::function<bool(bool)> m_RequestGate;
+    QByteArray m_PinnedCertificateSha256; // raw digest; empty = not pinned
 };

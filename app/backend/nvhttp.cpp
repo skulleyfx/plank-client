@@ -22,6 +22,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkProxy>
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
 
 #define FAST_FAIL_TIMEOUT_MS 2000
 #define REQUEST_TIMEOUT_MS 5000
@@ -54,6 +57,31 @@ QSslConfiguration negotiatedPlankTls(QNetworkReply* reply)
 {
     return HostTlsGuard::negotiated(reply);
 }
+
+// Broker-leased endpoints and the host certificate hash the broker vouched for.
+QMutex g_PinnedEndpointLock;
+QHash<QString, QByteArray>& pinnedEndpoints()
+{
+    static QHash<QString, QByteArray> endpoints;
+    return endpoints;
+}
+
+QString pinnedEndpointKey(const NvAddress& address)
+{
+    return address.address().toLower() + QLatin1Char(':') + QString::number(address.port());
+}
+
+// A malformed pin must never mean "no pin": use a digest nothing matches.
+QByteArray pinDigest(const QString& sha256Hex)
+{
+    const QString trimmed = sha256Hex.trimmed();
+    if (trimmed.isEmpty()) return QByteArray();
+    QByteArray digest = QByteArray::fromHex(trimmed.toLatin1());
+    if (digest.size() != 32 || QString::fromLatin1(digest.toHex()) != trimmed.toLower()) {
+        digest = QByteArray(32, '\0');
+    }
+    return digest;
+}
 }
 
 #define XML_NAME_EQUALS(x, y) ((x) == (u##y))
@@ -76,6 +104,42 @@ NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
 {
     setTrustAddress(computer->manualAddress.isNull() ? computer->activeAddress : computer->manualAddress);
     setPlankSessionToken(computer->sessionToken, computer->sessionIdentityKey);
+    if (!computer->brokerHostCertSha256.isEmpty()) {
+        setPinnedCertificateSha256(computer->brokerHostCertSha256);
+    }
+}
+
+void NvHTTP::setPinnedCertificateSha256(const QString& sha256Hex)
+{
+    m_PinnedCertificateSha256 = pinDigest(sha256Hex);
+}
+
+void NvHTTP::registerPinnedEndpoint(const NvAddress& address, const QString& sha256Hex)
+{
+    QByteArray digest = pinDigest(sha256Hex);
+    if (digest.isEmpty()) {
+        digest = QByteArray(32, '\0');
+    }
+    QMutexLocker locker(&g_PinnedEndpointLock);
+    pinnedEndpoints().insert(pinnedEndpointKey(address), digest);
+}
+
+void NvHTTP::unregisterPinnedEndpoint(const NvAddress& address)
+{
+    QMutexLocker locker(&g_PinnedEndpointLock);
+    pinnedEndpoints().remove(pinnedEndpointKey(address));
+}
+
+HostTlsGuard::Mode NvHTTP::guardMode(HostTlsGuard::Mode requested) const
+{
+    return m_PinnedCertificateSha256.isEmpty() ? requested : HostTlsGuard::Mode::Observe;
+}
+
+QByteArray NvHTTP::expectedLeaf(const QByteArray& requested) const
+{
+    if (m_PinnedCertificateSha256.isEmpty()) return requested;
+    if (requested.isEmpty() || requested == m_PinnedCertificateSha256) return m_PinnedCertificateSha256;
+    return QByteArray(32, '\0');
 }
 
 void NvHTTP::setAddress(NvAddress address)
@@ -83,6 +147,11 @@ void NvHTTP::setAddress(NvAddress address)
     Q_ASSERT(!address.isNull());
 
     m_Address = address;
+
+    {
+        QMutexLocker locker(&g_PinnedEndpointLock);
+        m_PinnedCertificateSha256 = pinnedEndpoints().value(pinnedEndpointKey(address));
+    }
 
     m_BaseUrlHttps.setHost(address.address());
     m_BaseUrlHttps.setPort(address.port());
@@ -538,7 +607,7 @@ QJsonObject NvHTTP::postPlankJson(QString command, const QJsonObject& body)
     if (m_IdentityKey.size() != 32)
         throw QtNetworkReplyException(QNetworkReply::SslHandshakeFailedError, "Host identity is not established.");
     HostTlsGuard guard(*m_Nam, m_TrustStore, m_TrustEndpoint,
-                       HostTlsGuard::Mode::RequireKnown, m_IdentityKey);
+                       guardMode(HostTlsGuard::Mode::RequireKnown), m_IdentityKey, expectedLeaf());
     QScopedPointer<QNetworkReply> reply(m_Nam->post(
         request, QJsonDocument(body).toJson(QJsonDocument::Compact)));
     QEventLoop loop;
@@ -612,7 +681,7 @@ QString NvHTTP::authenticate(QString username, QString password, bool* greeterCo
             return m_SessionToken;
         }
         if (state == "denied") {
-            throw GfeHttpResponseException(401, "Operating-system authentication failed");
+            throw PlankCredentialsRejectedException();
         }
         if (state == "busy") {
             throw GfeHttpResponseException(503, "Host authentication is busy. Please try again shortly.");
@@ -793,7 +862,7 @@ QJsonObject NvHTTP::requestPinnedMacJson(const QString& path, const QJsonObject&
     if (m_IdentityKey.size() != 32)
         throw QtNetworkReplyException(QNetworkReply::SslHandshakeFailedError, "Host identity is not established.");
     HostTlsGuard guard(manager, m_TrustStore, m_TrustEndpoint,
-                       HostTlsGuard::Mode::RequireKnown, m_IdentityKey, pin);
+                       guardMode(HostTlsGuard::Mode::RequireKnown), m_IdentityKey, expectedLeaf(pin));
     QScopedPointer<QNetworkReply> reply(information ? manager.get(request) :
         manager.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact)));
     constexpr qint64 MaximumReplyBytes = 32768;
@@ -917,10 +986,13 @@ NvHTTP::openConnection(QUrl baseUrl,
     // per-request control connection policy.
     request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, 0);
 
-    const auto mode = !m_SessionToken.isEmpty() || (m_RequestGate && trustMode == HostTlsGuard::Mode::Enroll) ?
-        HostTlsGuard::Mode::RequireKnown : trustMode;
+    const auto mode = guardMode(!m_SessionToken.isEmpty() || (m_RequestGate && trustMode == HostTlsGuard::Mode::Enroll) ?
+        HostTlsGuard::Mode::RequireKnown : trustMode);
+    // A broker-pinned request is checked against the vouched leaf before
+    // anything is sent; the identity key is only compared once it is known.
     HostTlsGuard guard(*m_Nam, m_TrustStore, m_TrustEndpoint, mode,
-                       mode == HostTlsGuard::Mode::Enroll ? QByteArray() : m_IdentityKey);
+                       mode == HostTlsGuard::Mode::Enroll ? QByteArray() : m_IdentityKey,
+                       expectedLeaf());
     std::unique_ptr<QNetworkReply> reply(m_Nam->get(request));
 
     // Run the request with a timeout if requested
