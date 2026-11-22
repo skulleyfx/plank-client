@@ -11,6 +11,8 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QSettings>
+#include <QHostAddress>
+#include <QSize>
 #include <QUrl>
 
 #include <utility>
@@ -86,6 +88,388 @@ bool parseProfileBitrates(const QVariantList& values,
     }
     return StreamingPreferences::plankProfileBitratesFromVariantList(
                 values, profileBitratesKbps);
+}
+
+// ---- Stream settings: Auto, inheritance and per-workstation settings ----
+
+QString brokerEncoded(const QString& hostId)
+{
+    return QString::fromLatin1(QUrl::toPercentEncoding(hostId));
+}
+
+bool brokerHostIdUsable(const QString& hostId)
+{
+    return !hostId.isEmpty() && hostId.size() <= 253;
+}
+
+QString normalizeHostName(QString name)
+{
+    name = name.trimmed().toLower();
+    while (name.endsWith(QLatin1Char('.'))) {
+        name.chop(1);
+    }
+    return name;
+}
+
+bool isIpLiteral(const QString& name)
+{
+    return !QHostAddress(name).isNull();
+}
+
+// Same workstation by name: equal FQDN/host name, or equal short name when
+// neither side is an IP address. Case-insensitive.
+bool hostNamesMatch(const QStringList& left, const QStringList& right)
+{
+    for (const QString& l : left) {
+        const QString a = normalizeHostName(l);
+        if (a.isEmpty()) continue;
+        for (const QString& r : right) {
+            const QString b = normalizeHostName(r);
+            if (b.isEmpty()) continue;
+            if (a == b) return true;
+            if (!isIpLiteral(a) && !isIpLiteral(b) &&
+                    a.section(QLatin1Char('.'), 0, 0) == b.section(QLatin1Char('.'), 0, 0)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+struct StreamBundle
+{
+    QString scaling = QString::fromLatin1(NvOutputTopology::ScaledSpanMode);
+    QString layout = QString::fromLatin1(NvOutputTopology::MatchClientHostLayout);
+    QString vm1 = QStringLiteral("2560x1440");
+    QString vm2 = QStringLiteral("1280x2160");
+    int profile = StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420;
+    int capture = 0;
+    QVector<int> bitrates = StreamingPreferences::plankDefaultProfileBitrates();
+    int autoMask = NvComputer::AUTO_ALL;
+    bool twoScreens = false;
+    bool layoutChosen = false;
+};
+
+// Caller holds computer.lock.
+StreamBundle bundleFromComputer(const NvComputer& c)
+{
+    StreamBundle b;
+    b.scaling = c.plankScalingMode;
+    b.layout = c.plankHostLayout;
+    b.vm1 = c.plankVirtualMode1;
+    b.vm2 = c.plankVirtualMode2;
+    b.profile = c.plankVideoProfile;
+    b.capture = c.plankCaptureSource;
+    b.bitrates = c.plankProfileBitratesKbps;
+    b.autoMask = c.plankAutoMask;
+    b.twoScreens = c.plankTwoScreens;
+    b.layoutChosen = c.plankHostLayoutChosen;
+    return b;
+}
+
+void applyBundle(NvComputer* computer, const StreamBundle& b)
+{
+    QWriteLocker lock(&computer->lock);
+    computer->plankScalingMode = b.scaling;
+    computer->plankHostLayout = b.layout;
+    computer->plankHostLayoutChosen = b.layoutChosen;
+    computer->plankVirtualMode1 = b.vm1;
+    computer->plankVirtualMode2 = b.vm2;
+    computer->plankVideoProfile = b.profile;
+    computer->plankCaptureSource = b.capture;
+    computer->plankProfileBitratesKbps = b.bitrates;
+    computer->plankAutoMask = b.autoMask;
+    computer->plankTwoScreens = b.twoScreens;
+}
+
+bool bundleValid(const StreamBundle& b)
+{
+    return (b.scaling == NvOutputTopology::NativeScalingMode ||
+            b.scaling == NvOutputTopology::ScaledSpanMode) &&
+           (b.layout == NvOutputTopology::MatchClientHostLayout ||
+            b.layout == NvOutputTopology::PhysicalHostLayout ||
+            b.layout == NvOutputTopology::SingleHostLayout ||
+            b.layout == NvOutputTopology::DualHorizontalHostLayout) &&
+           NvOutputTopology::qualifiedVirtualModes().contains(b.vm1) &&
+           NvOutputTopology::qualifiedVirtualModes().contains(b.vm2) &&
+           StreamingPreferences::isPlankProfileValidForCaptureSource(b.profile, b.capture) &&
+           virtualModesValidForProfile(b.layout, b.vm1, b.vm2, b.profile) &&
+           (b.autoMask & ~NvComputer::AUTO_ALL) == 0;
+}
+
+QString brokerSettingsPrefix(const QString& hostId)
+{
+    return QStringLiteral("broker-host-settings/") + brokerEncoded(hostId) + QLatin1Char('/');
+}
+
+bool loadExplicitBundle(const QString& hostId, StreamBundle& out)
+{
+    if (!brokerHostIdUsable(hostId)) return false;
+    QSettings settings;
+    const QString prefix = brokerSettingsPrefix(hostId);
+    if (!settings.contains(prefix + QStringLiteral("profile"))) return false;
+    StreamBundle b;
+    b.scaling = settings.value(prefix + QStringLiteral("scaling")).toString();
+    b.layout = settings.value(prefix + QStringLiteral("layout")).toString();
+    b.vm1 = settings.value(prefix + QStringLiteral("vm1")).toString();
+    b.vm2 = settings.value(prefix + QStringLiteral("vm2")).toString();
+    b.profile = settings.value(prefix + QStringLiteral("profile"), -1).toInt();
+    b.capture = settings.value(prefix + QStringLiteral("capture"), -1).toInt();
+    b.autoMask = settings.value(prefix + QStringLiteral("auto-mask"), NvComputer::AUTO_ALL).toInt();
+    if (!StreamingPreferences::plankProfileBitratesFromVariantList(
+                settings.value(prefix + QStringLiteral("bitrates")).toList(), b.bitrates) ||
+            !bundleValid(b)) {
+        return false;
+    }
+    b.layoutChosen = true;
+    out = b;
+    return true;
+}
+
+// Caller holds the manager lock (read is enough).
+bool findSavedBundle(const QMap<QString, NvComputer*>& known,
+                     const QStringList& brokerNames, const QString& serverUuid,
+                     StreamBundle& out)
+{
+    for (NvComputer* c : known) {
+        QReadLocker lock(&c->lock);
+        if (c->brokerLease || !c->manualBookmark) continue;
+        bool match = !serverUuid.isEmpty() && c->serverUuid == serverUuid;
+        if (!match) {
+            match = hostNamesMatch(brokerNames, {c->name, c->manualAddress.address()});
+        }
+        if (match) {
+            out = bundleFromComputer(*c);
+            return true;
+        }
+    }
+    return false;
+}
+
+QString profileModeName(int profile)
+{
+    switch (profile) {
+    case StreamingPreferences::PLANK_PROFILE_H264_8BIT_422: return QStringLiteral("h264-8-422-software");
+    case StreamingPreferences::PLANK_PROFILE_H264_8BIT_444: return QStringLiteral("h264-8-444-software");
+    case StreamingPreferences::PLANK_PROFILE_H264_10BIT_422: return QStringLiteral("h264-10-422-software");
+    case StreamingPreferences::PLANK_PROFILE_H264_10BIT_444: return QStringLiteral("h264-10-444-software");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_H264_8BIT_444: return QStringLiteral("h264-8-444-nvenc");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_444: return QStringLiteral("hevc-8-444-nvenc");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420: return QStringLiteral("hevc-8-420-nvenc");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444: return QStringLiteral("hevc-10-444-nvenc");
+    case StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_420: return QStringLiteral("hevc-10-420-videotoolbox");
+    case StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_444: return QStringLiteral("hevc-10-444-videotoolbox");
+    default: return QString();
+    }
+}
+
+QString profileLabel(int profile)
+{
+    switch (profile) {
+    case StreamingPreferences::PLANK_PROFILE_H264_8BIT_422: return QStringLiteral("H.264 8-bit 4:2:2");
+    case StreamingPreferences::PLANK_PROFILE_H264_8BIT_444: return QStringLiteral("H.264 8-bit 4:4:4");
+    case StreamingPreferences::PLANK_PROFILE_H264_10BIT_422: return QStringLiteral("H.264 10-bit 4:2:2");
+    case StreamingPreferences::PLANK_PROFILE_H264_10BIT_444: return QStringLiteral("H.264 10-bit 4:4:4");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_H264_8BIT_444: return QStringLiteral("H.264 8-bit 4:4:4 NVENC");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_444: return QStringLiteral("H.265 8-bit 4:4:4 NVENC");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420: return QStringLiteral("H.265 8-bit 4:2:0 NVENC");
+    case StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444: return QStringLiteral("H.265 10-bit 4:4:4 NVENC");
+    case StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_420: return QStringLiteral("H.265 10-bit 4:2:0 VideoToolbox");
+    case StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_444: return QStringLiteral("H.265 10-bit 4:4:4 VideoToolbox");
+    default: return QStringLiteral("?");
+    }
+}
+
+struct AutoCandidate
+{
+    int profile;
+    int capture;
+};
+
+// Best first. Only combinations the host advertises (an empty advertised list
+// means an older host: nothing is filtered by it).
+QVector<AutoCandidate> rankedAutoCandidates(const QStringList& modes,
+                                            const QStringList& sources)
+{
+    QVector<AutoCandidate> result;
+    if (modes.isEmpty() && sources.isEmpty()) {
+        // Nothing known about the host yet: the remote default used so far.
+        result.append({StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420,
+                       StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT});
+        return result;
+    }
+
+    const auto has = [&sources](const char* name) {
+        return sources.contains(QLatin1String(name));
+    };
+    QVector<int> captures;
+    if (sources.isEmpty() || has("nvfbc")) captures.append(StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT);
+    if (has("ddup")) captures.append(StreamingPreferences::PLANK_CAPTURE_DDUP);
+    if (has("wgc")) captures.append(StreamingPreferences::PLANK_CAPTURE_WGC);
+    if (has("x11-native10")) captures.append(StreamingPreferences::PLANK_CAPTURE_X11_NATIVE10);
+    if (has("screencapturekit")) captures.append(StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT);
+
+    const bool windowsHost = has("ddup") || has("wgc");
+    QVector<int> order;
+    if (!windowsHost) {
+        // Linux hosts: the profile saved Linux bookmarks use by default first.
+        order.append(StreamingPreferences::PLANK_PROFILE_H264_10BIT_444);
+    }
+    order << StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420
+          << StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_444
+          << StreamingPreferences::PLANK_PROFILE_NVENC_H264_8BIT_444
+          << StreamingPreferences::PLANK_PROFILE_H264_8BIT_444
+          << StreamingPreferences::PLANK_PROFILE_H264_8BIT_422
+          << StreamingPreferences::PLANK_PROFILE_H264_10BIT_444
+          << StreamingPreferences::PLANK_PROFILE_H264_10BIT_422
+          << StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_10BIT_444
+          << StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_420
+          << StreamingPreferences::PLANK_PROFILE_APPLE_HEVC_10BIT_444;
+
+    for (int capture : std::as_const(captures)) {
+        QVector<int> seen;
+        for (int profile : std::as_const(order)) {
+            if (seen.contains(profile)) continue;
+            seen.append(profile);
+            if (!StreamingPreferences::isPlankProfileValidForCaptureSource(profile, capture)) continue;
+            if (!modes.isEmpty() && !modes.contains(profileModeName(profile))) continue;
+            result.append({profile, capture});
+        }
+    }
+    return result;
+}
+
+// A qualified virtual mode that fits this PC's main monitor: same shape as
+// the monitor first, then the largest, never above 3840x2160.
+QString autoVirtualMode(int profile, const QString& current)
+{
+    QSize pixels(2560, 1440);
+    if (QScreen* screen = QGuiApplication::primaryScreen()) {
+        pixels = QSize(qRound(screen->size().width() * screen->devicePixelRatio()),
+                       qRound(screen->size().height() * screen->devicePixelRatio()));
+    }
+    const double ratio = pixels.height() > 0 ?
+                static_cast<double>(pixels.width()) / pixels.height() : 16.0 / 9.0;
+    QString best;
+    double bestDiff = 0;
+    qint64 bestArea = 0;
+    for (const QString& mode : NvOutputTopology::qualifiedVirtualModes()) {
+        const QSize size = NvOutputTopology::virtualModeSize(mode);
+        if (!size.isValid() || size.width() > 3840 || size.height() > 2160 ||
+                size.width() > pixels.width() || size.height() > pixels.height() ||
+                !StreamingPreferences::isPlankVirtualModeValidForProfile(mode, profile)) {
+            continue;
+        }
+        const double diff = qAbs(static_cast<double>(size.width()) / size.height() - ratio);
+        const qint64 area = static_cast<qint64>(size.width()) * size.height();
+        if (best.isEmpty() || diff < bestDiff - 0.02 ||
+                (qAbs(diff - bestDiff) <= 0.02 && area > bestArea)) {
+            best = mode;
+            bestDiff = diff;
+            bestArea = area;
+        }
+    }
+    return best.isEmpty() ? current : best;
+}
+
+struct AutoChoice
+{
+    bool ok = true;
+    int profile = 0;
+    int capture = 0;
+    QString vm1;
+    int bitrateKbps = 0;
+    QString summary;
+};
+
+AutoChoice computeAutoChoice(const QStringList& modes, const QStringList& sources,
+                             int attempt, int mask, int curProfile, int curCapture,
+                             const QString& curVm1, int curBitrateKbps)
+{
+    AutoChoice r;
+    r.profile = curProfile;
+    r.capture = curCapture;
+    r.vm1 = curVm1;
+    r.bitrateKbps = curBitrateKbps;
+    if (mask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) {
+        QVector<AutoCandidate> filtered;
+        for (const AutoCandidate& c : rankedAutoCandidates(modes, sources)) {
+            if (!(mask & NvComputer::AUTO_CAPTURE) && c.capture != curCapture) continue;
+            if (!(mask & NvComputer::AUTO_PROFILE) && c.profile != curProfile) continue;
+            filtered.append(c);
+        }
+        if (attempt < filtered.size()) {
+            r.profile = filtered[attempt].profile;
+            r.capture = filtered[attempt].capture;
+        }
+        else if (attempt > 0) {
+            r.ok = false;
+            return r;
+        }
+    }
+    if (mask & NvComputer::AUTO_RESOLUTION) {
+        r.vm1 = autoVirtualMode(r.profile, curVm1);
+    }
+    if (mask & NvComputer::AUTO_BITRATE) {
+        r.bitrateKbps = StreamingPreferences::plankDefaultBitrateForProfile(r.profile);
+    }
+    QString mode = r.vm1;
+    mode.replace(QLatin1Char('x'), QChar(0x00D7));
+    r.summary = QStringLiteral("Auto: %1, %2, %3 Mbps")
+            .arg(profileLabel(r.profile), mode,
+                 QString::number(r.bitrateKbps / 1000.0, 'f', 1));
+    return r;
+}
+
+// Caller holds computer.lock for writing.
+void applyAutoChoice(NvComputer& c, const AutoChoice& a)
+{
+    if (c.plankAutoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) {
+        c.plankVideoProfile = a.profile;
+        c.plankCaptureSource = a.capture;
+    }
+    if (c.plankAutoMask & NvComputer::AUTO_RESOLUTION) {
+        c.plankVirtualMode1 = a.vm1;
+    }
+    if (c.plankAutoMask & NvComputer::AUTO_BITRATE) {
+        while (c.plankProfileBitratesKbps.size() < StreamingPreferences::PLANK_PROFILE_COUNT) {
+            c.plankProfileBitratesKbps.append(
+                        StreamingPreferences::plankDefaultBitrateForProfile(
+                            c.plankProfileBitratesKbps.size()));
+        }
+        c.plankProfileBitratesKbps[a.profile] = a.bitrateKbps;
+    }
+    c.plankAutoSummary = a.summary;
+}
+
+int bitrateForProfile(const QVector<int>& bitrates, int profile)
+{
+    return StreamingPreferences::plankBitrateForProfile(bitrates, profile);
+}
+
+int hostLayoutToChoice(const QString& layout)
+{
+    if (layout == NvOutputTopology::PhysicalHostLayout || layout == QStringLiteral("fixed")) return 1;
+    if (layout == NvOutputTopology::SingleHostLayout) return 2;
+    if (layout == NvOutputTopology::DualHorizontalHostLayout) return 3;
+    return 0;
+}
+
+void saveCachedCaps(const QString& hostId, const QStringList& modes, const QStringList& sources)
+{
+    if (!brokerHostIdUsable(hostId)) return;
+    QSettings settings;
+    const QString prefix = QStringLiteral("broker-host-caps/") + brokerEncoded(hostId) + QLatin1Char('/');
+    settings.setValue(prefix + QStringLiteral("modes"), modes);
+    settings.setValue(prefix + QStringLiteral("sources"), sources);
+}
+
+void loadCachedCaps(const QString& hostId, QStringList& modes, QStringList& sources)
+{
+    QSettings settings;
+    const QString prefix = QStringLiteral("broker-host-caps/") + brokerEncoded(hostId) + QLatin1Char('/');
+    modes = settings.value(prefix + QStringLiteral("modes")).toStringList();
+    sources = settings.value(prefix + QStringLiteral("sources")).toStringList();
 }
 }
 
@@ -1312,6 +1696,25 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
         }
         else {
             bookmark = candidate;
+            // Stream settings. Precedence: the user's settings for this
+            // workstation, then a saved bookmark for the same workstation
+            // (by name; by host uuid once it has been polled), then Auto.
+            // Memory only: the transient bookmark is never persisted.
+            {
+                StreamBundle bundle;
+                int source = 1;
+                if (loadExplicitBundle(hostId, bundle)) {
+                    source = 3;
+                }
+                else if (findSavedBundle(m_KnownHosts, {nickname.trimmed(), hostId},
+                                         QString(), bundle)) {
+                    source = 2;
+                }
+                if (source > 1) {
+                    applyBundle(bookmark, bundle);
+                }
+                bookmark->brokerSettingsSource = source;
+            }
             bookmark->brokerLease = true;
             bookmark->brokerHostId = hostId;
             bookmark->brokerHostCertSha256 = hostCertSha256.trimmed().toLower();
@@ -1328,6 +1731,232 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
 
     emit computerStateChanged(bookmark);
     return QString();
+}
+
+QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName)
+{
+    QVariantMap map;
+    if (!brokerHostIdUsable(hostId)) {
+        return map;
+    }
+    StreamBundle bundle;
+    QString source = QStringLiteral("auto");
+    QStringList modes;
+    QStringList sources;
+    loadCachedCaps(hostId, modes, sources);
+    {
+        QReadLocker lock(&m_Lock);
+        for (NvComputer* c : m_KnownHosts) {
+            QReadLocker computerLock(&c->lock);
+            if (c->brokerLease && !c->brokerRetired && c->brokerHostId == hostId &&
+                    (!c->plankEncodingModes.isEmpty() || !c->plankCaptureSources.isEmpty())) {
+                modes = c->plankEncodingModes;
+                sources = c->plankCaptureSources;
+            }
+        }
+        if (loadExplicitBundle(hostId, bundle)) {
+            source = QStringLiteral("saved");
+        }
+        else if (findSavedBundle(m_KnownHosts, {hostName, hostId}, QString(), bundle)) {
+            source = QStringLiteral("inherited");
+        }
+    }
+    const AutoChoice choice = computeAutoChoice(
+                modes, sources, 0, bundle.autoMask ? bundle.autoMask : NvComputer::AUTO_ALL,
+                bundle.profile, bundle.capture, bundle.vm1,
+                bitrateForProfile(bundle.bitrates, bundle.profile));
+    // Show Auto's pick in the controls when they are on Auto.
+    if (source == QLatin1String("auto")) {
+        bundle.profile = choice.profile;
+        bundle.capture = choice.capture;
+        bundle.vm1 = choice.vm1;
+    }
+    map.insert(QStringLiteral("source"), source);
+    map.insert(QStringLiteral("autoMask"), bundle.autoMask);
+    map.insert(QStringLiteral("scalingChoice"),
+               bundle.scaling == NvOutputTopology::NativeScalingMode ? 0 : 1);
+    map.insert(QStringLiteral("hostLayoutChoice"), hostLayoutToChoice(bundle.layout));
+    map.insert(QStringLiteral("virtualMode1Choice"),
+               NvOutputTopology::qualifiedVirtualModes().indexOf(bundle.vm1));
+    map.insert(QStringLiteral("virtualMode2Choice"),
+               NvOutputTopology::qualifiedVirtualModes().indexOf(bundle.vm2));
+    map.insert(QStringLiteral("videoProfile"), bundle.profile);
+    map.insert(QStringLiteral("captureSource"), bundle.capture);
+    map.insert(QStringLiteral("profileBitratesKbps"),
+               StreamingPreferences::plankProfileBitratesToVariantList(bundle.bitrates));
+    map.insert(QStringLiteral("encodingModes"), modes);
+    map.insert(QStringLiteral("captureSources"), sources);
+    map.insert(QStringLiteral("autoSummary"), choice.summary);
+    return map;
+}
+
+bool ComputerManager::saveBrokerHostSettings(QString hostId, int scalingChoice,
+                                             int hostLayoutChoice,
+                                             int virtualMode1Choice,
+                                             int virtualMode2Choice,
+                                             int videoProfile, int captureSource,
+                                             QVariantList profileBitratesKbps,
+                                             int autoMask)
+{
+    if (!brokerHostIdUsable(hostId)) {
+        return false;
+    }
+    StreamBundle b;
+    b.scaling = scalingFromChoice(scalingChoice);
+    b.layout = hostLayoutFromChoice(hostLayoutChoice);
+    b.vm1 = virtualModeFromChoice(virtualMode1Choice);
+    b.vm2 = virtualModeFromChoice(virtualMode2Choice);
+    b.profile = videoProfile;
+    b.capture = captureSource;
+    b.autoMask = autoMask;
+    b.layoutChosen = true;
+    if (b.scaling.isEmpty() || b.layout.isEmpty() || b.vm1.isEmpty() || b.vm2.isEmpty() ||
+            !parseProfileBitrates(profileBitratesKbps, false, b.bitrates) ||
+            !bundleValid(b)) {
+        return false;
+    }
+
+    {
+        QSettings settings;
+        const QString prefix = brokerSettingsPrefix(hostId);
+        settings.setValue(prefix + QStringLiteral("scaling"), b.scaling);
+        settings.setValue(prefix + QStringLiteral("layout"), b.layout);
+        settings.setValue(prefix + QStringLiteral("vm1"), b.vm1);
+        settings.setValue(prefix + QStringLiteral("vm2"), b.vm2);
+        settings.setValue(prefix + QStringLiteral("profile"), b.profile);
+        settings.setValue(prefix + QStringLiteral("capture"), b.capture);
+        settings.setValue(prefix + QStringLiteral("auto-mask"), b.autoMask);
+        settings.setValue(prefix + QStringLiteral("bitrates"),
+                          StreamingPreferences::plankProfileBitratesToVariantList(b.bitrates));
+    }
+
+    // A lease for this workstation that is already open takes them too.
+    QReadLocker lock(&m_Lock);
+    for (NvComputer* c : m_KnownHosts) {
+        bool match;
+        {
+            QReadLocker computerLock(&c->lock);
+            match = c->brokerLease && !c->brokerRetired && c->brokerHostId == hostId;
+        }
+        if (match) {
+            applyBundle(c, b);
+            QWriteLocker computerLock(&c->lock);
+            c->brokerSettingsSource = 3;
+        }
+    }
+    return true;
+}
+
+void ComputerManager::resetBrokerHostSettings(QString hostId)
+{
+    if (!brokerHostIdUsable(hostId)) {
+        return;
+    }
+    QSettings settings;
+    settings.remove(brokerSettingsPrefix(hostId).chopped(1));
+}
+
+void ComputerManager::prepareStreamSettings(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return;
+    }
+    bool lease;
+    QString hostId, serverUuid;
+    int source;
+    QStringList modes, sources;
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->brokerRetired) {
+            return;
+        }
+        lease = computer->brokerLease;
+        hostId = computer->brokerHostId;
+        serverUuid = computer->serverUuid;
+        source = computer->brokerSettingsSource;
+        modes = computer->plankEncodingModes;
+        sources = computer->plankCaptureSources;
+    }
+
+    if (lease) {
+        if (!modes.isEmpty() || !sources.isEmpty()) {
+            saveCachedCaps(hostId, modes, sources);
+        }
+        if (source == 1 && !serverUuid.isEmpty()) {
+            // Nothing explicit or inherited by name: the polled host uuid may
+            // still identify a saved bookmark for this workstation.
+            StreamBundle bundle;
+            bool found;
+            {
+                QReadLocker lock(&m_Lock);
+                found = findSavedBundle(m_KnownHosts, QStringList(), serverUuid, bundle);
+            }
+            if (found) {
+                applyBundle(computer, bundle);
+                QWriteLocker lock(&computer->lock);
+                computer->brokerSettingsSource = 2;
+            }
+        }
+    }
+
+    QWriteLocker lock(&computer->lock);
+    computer->plankAutoAttempt = 0;
+    if (computer->plankAutoMask == 0) {
+        computer->plankAutoSummary.clear();
+        return;
+    }
+    const AutoChoice choice = computeAutoChoice(
+                computer->plankEncodingModes, computer->plankCaptureSources, 0,
+                computer->plankAutoMask, computer->plankVideoProfile,
+                computer->plankCaptureSource, computer->plankVirtualMode1,
+                bitrateForProfile(computer->plankProfileBitratesKbps,
+                                  computer->plankVideoProfile));
+    applyAutoChoice(*computer, choice);
+    qInfo() << "PLANK" << computer->plankAutoSummary
+            << "(capture" << computer->plankCaptureSource << ")";
+}
+
+QString ComputerManager::autoPreviewSummary(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return QString();
+    }
+    QReadLocker lock(&computer->lock);
+    if (computer->plankAutoMask == 0) {
+        return QString();
+    }
+    return computeAutoChoice(
+                computer->plankEncodingModes, computer->plankCaptureSources, 0,
+                computer->plankAutoMask, computer->plankVideoProfile,
+                computer->plankCaptureSource, computer->plankVirtualMode1,
+                bitrateForProfile(computer->plankProfileBitratesKbps,
+                                  computer->plankVideoProfile)).summary;
+}
+
+bool ComputerManager::advanceAutoSettings(NvComputer* computer)
+{
+    if (computer == nullptr) {
+        return false;
+    }
+    QWriteLocker lock(&computer->lock);
+    if (!(computer->plankAutoMask & (NvComputer::AUTO_CAPTURE | NvComputer::AUTO_PROFILE)) ||
+            computer->plankAutoAttempt >= 1) {
+        return false;
+    }
+    const AutoChoice choice = computeAutoChoice(
+                computer->plankEncodingModes, computer->plankCaptureSources,
+                computer->plankAutoAttempt + 1, computer->plankAutoMask,
+                computer->plankVideoProfile, computer->plankCaptureSource,
+                computer->plankVirtualMode1,
+                bitrateForProfile(computer->plankProfileBitratesKbps,
+                                  computer->plankVideoProfile));
+    if (!choice.ok) {
+        return false;
+    }
+    ++computer->plankAutoAttempt;
+    applyAutoChoice(*computer, choice);
+    qInfo() << "PLANK host refused the stream settings; trying" << computer->plankAutoSummary;
+    return true;
 }
 
 QString ComputerManager::brokerTargetUuid()

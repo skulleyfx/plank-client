@@ -25,6 +25,7 @@
 #define SER_HOSTLAYOUT "plank-host-layout"
 #define SER_HOSTLAYOUT_CHOSEN "plank-host-layout-chosen"
 #define SER_PLANK_TWO_SCREENS "plankTwoScreens"
+#define SER_PLANK_AUTO_MASK "plank-auto-mask"
 #define SER_VIRTUALMODE1 "plank-virtual-mode-1"
 #define SER_VIRTUALMODE2 "plank-virtual-mode-2"
 #define SER_VIDEOPROFILE "plank-video-profile"
@@ -56,6 +57,8 @@ NvComputer::NvComputer(NvAddress address, QString nickname, int videoProfile,
     this->plankVideoProfile = videoProfile;
     this->plankCaptureSource = captureSource;
     this->plankProfileBitratesKbps = profileBitratesKbps;
+    // New bookmarks start on Auto (recommended) for every stream setting.
+    this->plankAutoMask = AUTO_ALL;
     this->plankScalingMode = NvOutputTopology::ScaledSpanMode;
     this->plankHostLayout = NvOutputTopology::MatchClientHostLayout;
     this->plankVirtualMode1 = QStringLiteral("2560x1440");
@@ -156,6 +159,7 @@ NvComputer::NvComputer(QSettings& settings)
     this->plankTwoScreens = settings.value(SER_PLANK_TWO_SCREENS, false).toBool();
     this->plankHostLayoutChosen =
             settings.value(SER_HOSTLAYOUT_CHOSEN, false).toBool();
+    this->plankAutoMask = settings.value(SER_PLANK_AUTO_MASK, 0).toInt() & AUTO_ALL;
     this->plankVirtualMode1 =
             settings.value(SER_VIRTUALMODE1, QStringLiteral("2560x1440")).toString();
     this->plankVirtualMode2 =
@@ -254,6 +258,7 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
     settings.setValue(SER_HOSTLAYOUT, plankHostLayout);
     settings.setValue(SER_HOSTLAYOUT_CHOSEN, plankHostLayoutChosen);
     settings.setValue(SER_PLANK_TWO_SCREENS, plankTwoScreens);
+    settings.setValue(SER_PLANK_AUTO_MASK, plankAutoMask);
     settings.setValue(SER_VIRTUALMODE1, plankVirtualMode1);
     settings.setValue(SER_VIRTUALMODE2, plankVirtualMode2);
     settings.setValue(SER_VIDEOPROFILE, plankVideoProfile);
@@ -298,6 +303,7 @@ bool NvComputer::isEqualSerialized(const NvComputer &that) const
            this->plankVirtualMode2 == that.plankVirtualMode2 &&
            this->plankVideoProfile == that.plankVideoProfile &&
            this->plankCaptureSource == that.plankCaptureSource &&
+           this->plankAutoMask == that.plankAutoMask &&
            this->plankProfileBitratesKbps ==
                that.plankProfileBitratesKbps &&
            this->manualBookmark == that.manualBookmark &&

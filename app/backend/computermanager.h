@@ -249,6 +249,39 @@ public:
     Q_INVOKABLE QString addBrokerHost(QString hostId, QString endpoint, int port,
                                       QString nickname, QString hostCertSha256);
 
+    // Remote access, per workstation stream settings (per user, QSettings
+    // keyed by the broker host id). Precedence at lease time: these explicit
+    // settings, then the settings of a saved bookmark for the same
+    // workstation, then Auto. The returned map has: source ("saved",
+    // "inherited" or "auto"), autoMask, scalingChoice, hostLayoutChoice,
+    // virtualMode1Choice, virtualMode2Choice, videoProfile, captureSource,
+    // profileBitratesKbps, encodingModes, captureSources, autoSummary.
+    // hostName is the broker's display name (used to find a saved bookmark).
+    Q_INVOKABLE QVariantMap brokerHostSettings(QString hostId, QString hostName);
+
+    Q_INVOKABLE bool saveBrokerHostSettings(QString hostId, int scalingChoice,
+                                            int hostLayoutChoice,
+                                            int virtualMode1Choice,
+                                            int virtualMode2Choice,
+                                            int videoProfile, int captureSource,
+                                            QVariantList profileBitratesKbps,
+                                            int autoMask);
+
+    // "Reset to Auto": forget the per-workstation settings.
+    Q_INVOKABLE void resetBrokerHostSettings(QString hostId);
+
+    // UI thread, just before a Session is created for the computer: finishes
+    // inheriting by host uuid and resolves every setting that is on Auto.
+    void prepareStreamSettings(NvComputer* computer);
+
+    // What Auto would choose now, as text; empty when nothing is on Auto.
+    QString autoPreviewSummary(NvComputer* computer);
+
+    // The host refused the stream settings (400). When capture/encoding are on
+    // Auto and a further combination exists, switch to it and return true
+    // (once per connect).
+    bool advanceAutoSettings(NvComputer* computer);
+
     // Remote access: drop every transient broker bookmark (sign-out).
     Q_INVOKABLE void removeBrokerHosts();
 

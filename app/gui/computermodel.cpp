@@ -179,6 +179,9 @@ Session* ComputerModel::createSessionForPlankDesktop(int computerIndex)
     }
 
     NvComputer* computer = computerAt(computerIndex);
+    // Resolve everything that is on Auto from what the host advertises and
+    // from this PC, before the Session reads the bookmark.
+    m_ComputerManager->prepareStreamSettings(computer);
     QReadLocker lock(&computer->lock);
     for (NvApp& app : computer->appList) {
         if (app.name == QStringLiteral("Desktop")) {
@@ -309,6 +312,37 @@ int ComputerModel::plankVirtualMode2Choice(int computerIndex) const
     QReadLocker lock(&computer->lock);
     return NvOutputTopology::qualifiedVirtualModes().indexOf(
                 computer->plankVirtualMode2);
+}
+
+int ComputerModel::plankAutoMask(int computerIndex) const
+{
+    NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return 0;
+    }
+    QReadLocker lock(&computer->lock);
+    return computer->plankAutoMask;
+}
+
+void ComputerModel::setPlankAutoMask(int computerIndex, int mask)
+{
+    NvComputer* computer = computerAt(computerIndex);
+    if (computer == nullptr) {
+        return;
+    }
+    {
+        QWriteLocker lock(&computer->lock);
+        if (computer->brokerLease) {
+            return;
+        }
+        computer->plankAutoMask = mask & NvComputer::AUTO_ALL;
+    }
+    m_ComputerManager->clientSideAttributeUpdated(computer);
+}
+
+QString ComputerModel::plankAutoSummary(int computerIndex) const
+{
+    return m_ComputerManager->autoPreviewSummary(computerAt(computerIndex));
 }
 
 bool ComputerModel::editComputerBookmark(int computerIndex, QString address,

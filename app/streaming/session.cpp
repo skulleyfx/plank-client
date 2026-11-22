@@ -3889,6 +3889,33 @@ bool Session::startConnectionAsync(bool reconnecting,
             qInfo() << "PLANK authentication token consumed after launch";
         }
     } catch (const GfeHttpResponseException& e) {
+        if (!reconnecting && e.getStatusCode() == 400 &&
+                QString::fromUtf8(e.getStatusMessage()).startsWith(
+                    QStringLiteral("Unsupported PLANK"))) {
+            // The host does not take this capture/encoding combination. With
+            // Auto, try the next best one once, as a replacement session (the
+            // refused launch did not consume the host token).
+            if (!m_JoinAsViewer && m_ComputerManager != nullptr &&
+                    !m_PlankUsername.isEmpty() && !m_PlankPassword.isEmpty() &&
+                    m_ComputerManager->advanceAutoSettings(m_Computer)) {
+                m_RestartForDisplayChange = true;
+                return false;
+            }
+            bool leased;
+            QString hostId;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                leased = m_Computer->brokerLease;
+                hostId = m_Computer->brokerHostId;
+            }
+            if (leased) {
+                emit displayLaunchError(
+                            tr("This workstation doesn't support these stream settings. "
+                               "Open its settings (\xE2\x9A\x99) and choose another encoding profile."));
+                emit brokerSettingsRejected(hostId);
+                return false;
+            }
+        }
         if (reconnecting && e.getStatusCode() == 403) {
             // Operator consent cannot recover through automatic reauthentication.
             m_ReconnectCancelled.store(true);

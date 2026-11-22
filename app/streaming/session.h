@@ -227,6 +227,10 @@ signals:
 
     void displayLaunchError(QString text);
 
+    // A remote access workstation refused the stream settings (HTTP 400,
+    // unsupported capture/encoding combination): the UI offers its settings.
+    void brokerSettingsRejected(QString hostId);
+
     void displayLaunchWarning(QString text);
 
 

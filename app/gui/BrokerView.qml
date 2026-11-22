@@ -62,6 +62,28 @@ Item {
         color: labelBrand.offWhite
     }
 
+    // Stream settings of one workstation (also opened from main.qml after a
+    // workstation refused its settings).
+    function openHostSettings(hostId) {
+        var name = hostId
+        var list = BrokerController.hosts
+        for (var i = 0; i < list.length; ++i) {
+            if (list[i].id === hostId) {
+                name = list[i].name
+                break
+            }
+        }
+        hostSettingsDialog.hostId = hostId
+        hostSettingsDialog.hostName = name
+        hostSettingsDialog.open()
+    }
+
+    BrokerHostSettingsDialog {
+        id: hostSettingsDialog
+        onSaved: showStatus(qsTr("Settings saved for %1.").arg(hostName), false)
+        onSaveFailed: showStatus(message, true)
+    }
+
     function showStatus(text, isError) {
         statusText = text
         statusIsError = isError
@@ -463,12 +485,44 @@ Item {
                         id: tileMouse
                         anchors.fill: parent
                         hoverEnabled: true
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
                         cursorShape: tile.canConnect ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: {
+                        onClicked: function(mouse) {
                             hostGrid.currentIndex = index
                             hostGrid.forceActiveFocus()
-                            tile.activate()
+                            if (mouse.button === Qt.RightButton) {
+                                tileMenu.popup()
+                            }
+                            else {
+                                tile.activate()
+                            }
                         }
+                    }
+
+                    Menu {
+                        id: tileMenu
+                        MenuItem {
+                            text: qsTr("Stream settings\u2026")
+                            onTriggered: brokerView.openHostSettings(modelData.id)
+                        }
+                    }
+
+                    // Settings (gear) button, top right of the tile
+                    Button {
+                        id: gearButton
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: theme.spaceSmall
+                        width: 32
+                        height: 32
+                        text: "\u2699"
+                        font.pointSize: 14
+                        flat: true
+                        focusPolicy: Qt.NoFocus
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 600
+                        ToolTip.text: qsTr("Stream settings")
+                        onClicked: brokerView.openHostSettings(modelData.id)
                     }
                 }
             }

@@ -380,6 +380,8 @@ CenteredGridView {
                                 computerModel.plankCaptureSource(index)
                         editBookmarkDialog.originalProfileBitratesKbps =
                                 computerModel.plankProfileBitratesKbps(index)
+                        editBookmarkDialog.originalAutoMask = computerModel.plankAutoMask(index)
+                        editBookmarkDialog.autoSummaryText = computerModel.plankAutoSummary(index)
                         editBookmarkDialog.open()
                     }
                 }
@@ -620,6 +622,8 @@ CenteredGridView {
         property int originalProfile: StreamingPreferences.PLANK_PROFILE_H264_10BIT_444
         property int originalCaptureSource: StreamingPreferences.PLANK_CAPTURE_NVFBC_8BIT
         property var supportedEncodingModes: []
+        property int originalAutoMask: 0
+        property string autoSummaryText: ""
         property var originalProfileBitratesKbps: []
         property var profileBitratesKbps: []
         title: qsTr("Edit workstation bookmark")
@@ -660,6 +664,11 @@ CenteredGridView {
                         mode, currentVideoProfile())
         }
 
+        function autoMaskValue() {
+            return (editAutoCapture.checked ? 1 : 0) | (editAutoProfile.checked ? 2 : 0) |
+                   (editAutoResolution.checked ? 4 : 0) | (editAutoBitrate.checked ? 8 : 0)
+        }
+
         function ensureVirtualModesCompatible() {
             if (editCaptureSource.captureSource === 2) return
             var fallback = -1
@@ -684,6 +693,10 @@ CenteredGridView {
             editAddressText.text = originalAddress
             editNicknameText.text = originalNickname
             editScalingChoice.currentIndex = scalingIndex
+            editAutoCapture.checked = (originalAutoMask & 1) !== 0
+            editAutoProfile.checked = (originalAutoMask & 2) !== 0
+            editAutoResolution.checked = (originalAutoMask & 4) !== 0
+            editAutoBitrate.checked = (originalAutoMask & 8) !== 0
             hostDisplayPolicy = computerModel.plankHostDisplayPolicy(pcIndex)
             supportedEncodingModes = computerModel.plankEncodingModes(pcIndex)
             editCaptureSource.hostCaptureSources = computerModel.plankCaptureSources(pcIndex)
@@ -732,6 +745,10 @@ CenteredGridView {
                 errorDialog.text = qsTr("Unable to update the workstation bookmark. Check the address and ensure another bookmark is not already using it.")
                 errorDialog.open()
             }
+            else {
+                computerModel.setPlankAutoMask(computerModel.indexOfComputerKey(pcKey),
+                                               autoMaskValue())
+            }
         }
 
         ColumnLayout {
@@ -756,12 +773,25 @@ CenteredGridView {
             }
 
             Label {
+                Layout.fillWidth: true
+                visible: editBookmarkDialog.autoSummaryText !== ""
+                text: qsTr("Auto chooses: %1").arg(editBookmarkDialog.autoSummaryText)
+                wrapMode: Text.Wrap
+                font.bold: true
+            }
+
+            Label {
                 text: qsTr("Capture source")
                 font.bold: true
+            }
+            PlankCheckBox {
+                id: editAutoCapture
+                text: qsTr("Auto (recommended)")
             }
             PlankCaptureSourceBox {
                 id: editCaptureSource
                 Layout.fillWidth: true
+                enabled: !editAutoCapture.checked
                 hostAddress: editAddressText.text
                 probingEnabled: editBookmarkDialog.visible
                 onCaptureSourceChanged: {
@@ -782,9 +812,14 @@ CenteredGridView {
                 text: qsTr("Encoding profile")
                 font.bold: true
             }
+            PlankCheckBox {
+                id: editAutoProfile
+                text: qsTr("Auto (recommended)")
+            }
             PlankEncodingProfileBox {
                 id: editEncodingProfile
                 Layout.fillWidth: true
+                enabled: !editAutoProfile.checked
                 captureSource: editCaptureSource.captureSource
                 supportedModes: editCaptureSource.hostEncodingModes.length > 0 ?
                                     editCaptureSource.hostEncodingModes :
@@ -809,9 +844,15 @@ CenteredGridView {
                 font.bold: true
             }
 
+            PlankCheckBox {
+                id: editAutoBitrate
+                text: qsTr("Auto (recommended)")
+            }
+
             Slider {
                 id: editBitrateSlider
                 Layout.fillWidth: true
+                enabled: !editAutoBitrate.checked
                 from: StreamingPreferences.plankBitrateMinimumKbps()
                 to: StreamingPreferences.plankBitrateMaximumKbps()
                 stepSize: StreamingPreferences.plankBitrateStepKbps()
@@ -854,10 +895,16 @@ CenteredGridView {
                 font.bold: true
                 opacity: (editCaptureSource.captureSource === 2 ? editHostLayout.currentIndex === 1 : editHostLayout.currentIndex >= 2) ? 1.0 : 0.5
             }
+            PlankCheckBox {
+                id: editAutoResolution
+                visible: editCaptureSource.captureSource !== 2
+                text: qsTr("Auto (recommended, fits this PC's screen)")
+            }
             PlankComboBox {
                 id: editVirtualMode1
                 Layout.fillWidth: true
-                enabled: (editCaptureSource.captureSource === 2 ? editHostLayout.currentIndex === 1 : editHostLayout.currentIndex >= 2)
+                enabled: !(editAutoResolution.checked && editCaptureSource.captureSource !== 2) &&
+                         (editCaptureSource.captureSource === 2 ? editHostLayout.currentIndex === 1 : editHostLayout.currentIndex >= 2)
                 model: editBookmarkDialog.virtualModeChoices
                 delegate: ItemDelegate {
                     width: editVirtualMode1.width
@@ -902,6 +949,17 @@ CenteredGridView {
                 text: qsTr("Native preserves one host pixel per streamed pixel. Scaled-Span fits the complete host desktop into the client resolution.")
                 wrapMode: Text.Wrap
                 opacity: 0.72
+            }
+
+            Button {
+                text: qsTr("Reset to Auto")
+                Layout.topMargin: 8
+                onClicked: {
+                    editAutoCapture.checked = true
+                    editAutoProfile.checked = true
+                    editAutoResolution.checked = true
+                    editAutoBitrate.checked = true
+                }
             }
         }
     }

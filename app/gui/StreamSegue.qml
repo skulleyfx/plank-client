@@ -12,6 +12,13 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+    // Set when a remote access workstation refused the stream settings.
+    property string brokerRejectedHostId : ""
+
+    function brokerSettingsRejected(hostId)
+    {
+        brokerRejectedHostId = hostId
+    }
 
     function stageStarting(stage)
     {
@@ -115,8 +122,15 @@ Item {
             // the Qt UI is visible again to prevent losing
             // focus on the dialog.
             if (streamSegueErrorDialog.text) {
-                streamSegueErrorDialog.quitAfter = quitAfter
-                streamSegueErrorDialog.open()
+                if (brokerRejectedHostId !== "") {
+                    // Same message, with a button that opens the workstation's settings
+                    window.showBrokerSettingsRejected(brokerRejectedHostId, streamSegueErrorDialog.text)
+                    streamSegueErrorDialog.text = ""
+                }
+                else {
+                    streamSegueErrorDialog.quitAfter = quitAfter
+                    streamSegueErrorDialog.open()
+                }
             }
         }
     }
@@ -146,6 +160,7 @@ Item {
         session.activeSessionTakeoverRequested.connect(activeSessionTakeoverRequested)
         session.activeSessionChoiceRequested.connect(activeSessionChoiceRequested)
         session.displayLaunchError.connect(displayLaunchError)
+        session.brokerSettingsRejected.connect(brokerSettingsRejected)
         session.displayLaunchWarning.connect(displayLaunchWarning)
         session.sessionFinished.connect(sessionFinished)
         session.readyForDeletion.connect(sessionReadyForDeletion)

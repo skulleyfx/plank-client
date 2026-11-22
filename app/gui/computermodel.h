@@ -99,6 +99,15 @@ public:
 
     Q_INVOKABLE int plankVirtualMode2Choice(int computerIndex) const;
 
+    // Bits of NvComputer::PlankAutoFlag: 1 capture source, 2 encoding profile,
+    // 4 resolution, 8 bitrate. Settings on Auto follow the host and this PC.
+    Q_INVOKABLE int plankAutoMask(int computerIndex) const;
+
+    Q_INVOKABLE void setPlankAutoMask(int computerIndex, int mask);
+
+    // What Auto picks now (or picked at the last connect), as text.
+    Q_INVOKABLE QString plankAutoSummary(int computerIndex) const;
+
     Q_INVOKABLE bool editComputerBookmark(int computerIndex, QString address,
                                           QString nickname, int scalingChoice,
                                           int hostLayoutChoice,

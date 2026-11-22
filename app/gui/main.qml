@@ -76,6 +76,23 @@ ApplicationWindow {
         ToolTip.toolTip.contentWidth: Math.min(tooltipTextLayoutHelper.width, 400)
     }
 
+    function showBrokerSettingsRejected(hostId, message) {
+        brokerSettingsRejectedDialog.hostId = hostId
+        brokerSettingsRejectedDialog.text = message
+        brokerSettingsRejectedDialog.open()
+    }
+
+    // Go to Remote access and open the stream settings of one workstation.
+    function openBrokerHostSettings(hostId) {
+        navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+        Qt.callLater(function() {
+            var view = stackView.find(function(item) { return qmltypeof(item, "BrokerView") })
+            if (view !== null) {
+                view.openHostSettings(hostId)
+            }
+        })
+    }
+
     function goBack() {
         stackView.pop()
     }
@@ -461,6 +478,18 @@ ApplicationWindow {
             // start streaming, so fake it by wiping out the text each time.
             text = ""
         }
+    }
+
+    // A remote access workstation refused the stream settings: the message
+    // and a button that opens that workstation's settings in Remote access.
+    NavigableMessageDialog {
+        id: brokerSettingsRejectedDialog
+        property string hostId: ""
+        standardButtons: Dialog.Yes | Dialog.No
+        acceptButtonText: qsTr("Open settings")
+        rejectButtonText: qsTr("Close")
+        imageSrc: "qrc:/res/baseline-error_outline-24px.svg"
+        onAccepted: window.openBrokerHostSettings(hostId)
     }
 
     NavigableDialog {

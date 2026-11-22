@@ -122,6 +122,14 @@ public:
     // Set (under the computer lock) when the bookmark is retired: nothing may
     // be stored on it any more (tokens, tickets, credentials).
     bool brokerRetired = false;
+    // Where the stream settings of a broker bookmark came from: 0 not yet
+    // resolved, 1 Auto, 2 inherited from a saved bookmark, 3 the user's
+    // per-workstation settings. Never saved.
+    int brokerSettingsSource = 0;
+    // What Auto chose at the last connect, for display ("H.264 ... , 2560x1440").
+    // Never saved. plankAutoAttempt counts 400-refusal fallbacks this connect.
+    QString plankAutoSummary;
+    int plankAutoAttempt = 0;
     ComputerState state;
     AuthorizationState authorizationState;
     NvAddress activeAddress;
@@ -169,6 +177,18 @@ public:
     QString plankVirtualMode2;
     int plankVideoProfile = 0;
     int plankCaptureSource = 0;
+    // Settings that follow "Auto (recommended)" instead of the stored value
+    // (bits of PlankAutoFlag). Bookmarks saved before Auto existed read 0,
+    // so working setups stay exactly as they were.
+    enum PlankAutoFlag
+    {
+        AUTO_CAPTURE = 1,
+        AUTO_PROFILE = 2,
+        AUTO_RESOLUTION = 4,
+        AUTO_BITRATE = 8,
+        AUTO_ALL = 15
+    };
+    int plankAutoMask = 0;
     QVector<int> plankProfileBitratesKbps =
             StreamingPreferences::plankDefaultProfileBitrates();
     bool manualBookmark = false;
