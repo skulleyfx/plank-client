@@ -265,9 +265,16 @@ Item {
         dropIndex = -1
         dropMode = ""
         dragActive = true
+        // So Escape reaches the grid's key handler while dragging
+        hostGrid.forceActiveFocus()
     }
 
+    // Drop semantics: index is the tile the item is inserted BEFORE (the gold
+    // marker sits on that tile's left edge); viewItems.length means "at the end".
     function hitTest(x, y) {
+        if (!dragActive || dragItem === null) {
+            return { index: -1, mode: "" }
+        }
         if (currentFolderId !== "" && backButton.visible) {
             var bp = backButton.mapFromItem(brokerView, x, y)
             if (bp.x >= 0 && bp.y >= 0 && bp.x <= backButton.width && bp.y <= backButton.height) {
@@ -283,7 +290,7 @@ Item {
         var idx = hostGrid.indexAt(cx, cy)
         if (idx < 0) {
             // empty space after the last tile: move to the end
-            return { index: viewItems.length - 1, mode: dragSourceIndex === viewItems.length - 1 ? "" : "move" }
+            return { index: viewItems.length, mode: dragSourceIndex === viewItems.length - 1 ? "" : "move" }
         }
         if (idx === dragSourceIndex) {
             return { index: idx, mode: "" }
@@ -299,6 +306,9 @@ Item {
     }
 
     function updateDrag(x, y) {
+        if (!dragActive || dragItem === null) {
+            return
+        }
         ghostX = x
         ghostY = y
         var hit = hitTest(x, y)
@@ -312,7 +322,8 @@ Item {
         dropMode = ""
         dragItem = null
         if (refreshPending) {
-            refreshView(true)
+            // Not inside the dragged delegate's own handler or destruction
+            Qt.callLater(refreshView, true)
         }
     }
 
@@ -814,9 +825,9 @@ Item {
             readonly property int columns: Math.max(1, Math.floor(width / targetCellWidth))
             // Reflows with the window: the whole width is shared between the columns
             cellWidth: Math.floor(width / columns)
-            // picture is square and fills the tile width; ~102 px below for
-            // the name, the "in use" line and the status line
-            cellHeight: cellWidth + 124   // picture + name + specs + who + status rows
+            // picture is square and fills the tile width; 124 px below for
+            // the name, specs, "in use" line and status line
+            cellHeight: cellWidth + 124
 
             model: BrokerController.signedIn ? brokerView.viewItems : []
 
@@ -865,7 +876,10 @@ Item {
             }
 
             // Ctrl + mouse wheel zooms; a plain wheel still scrolls
+            // (parent is the grid itself, not its contentItem, so it also
+            // works over empty space below the tiles)
             WheelHandler {
+                parent: hostGrid
                 property real accumulated: 0
                 acceptedModifiers: Qt.ControlModifier
                 onWheel: function(event) {
@@ -1048,6 +1062,7 @@ Item {
                         preventStealing: true
                         property bool dragging: false
                         property bool moved: false
+                        property bool dragCancelled: false
                         property real pressX: 0
                         property real pressY: 0
 
@@ -1059,11 +1074,12 @@ Item {
                         onPressed: function(mouse) {
                             moved = false
                             dragging = false
+                            dragCancelled = false
                             pressX = mouse.x
                             pressY = mouse.y
                         }
                         onPositionChanged: function(mouse) {
-                            if (!pressed || (pressedButtons & Qt.LeftButton) === 0) {
+                            if (!pressed || (pressedButtons & Qt.LeftButton) === 0 || dragCancelled) {
                                 return
                             }
                             if (!dragging) {
@@ -1111,6 +1127,18 @@ Item {
                         }
                     }
 
+                    // Escape cancels a drag from the keyboard: the press is still
+                    // held, so the mouse must not start a new drag or finish this one.
+                    Connections {
+                        target: brokerView
+                        function onDragActiveChanged() {
+                            if (!brokerView.dragActive && tileMouse.dragging) {
+                                tileMouse.dragging = false
+                                tileMouse.dragCancelled = true
+                            }
+                        }
+                    }
+
                     Menu {
                         id: tileMenu
                         MenuItem {
@@ -1121,7 +1149,10 @@ Item {
                             text: qsTr("Move out of folder")
                             visible: brokerView.currentFolderId !== ""
                             height: visible ? implicitHeight : 0
-                            onTriggered: BrokerController.moveOutOfFolder(modelData.id)
+                            onTriggered: {
+                                var id = modelData.id
+                                Qt.callLater(function() { BrokerController.moveOutOfFolder(id) })
+                            }
                         }
                     }
 
@@ -1137,7 +1168,10 @@ Item {
                         }
                         MenuItem {
                             text: qsTr("Remove folder")
-                            onTriggered: BrokerController.removeFolder(modelData.id)
+                            onTriggered: {
+                                var id = modelData.id
+                                Qt.callLater(function() { BrokerController.removeFolder(id) })
+                            }
                         }
                     }
 

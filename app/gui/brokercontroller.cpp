@@ -370,7 +370,9 @@ void BrokerController::rebuildLayout()
         ids.append(host.value(QStringLiteral("id")).toString());
         byId.insert(ids.last(), host);
     }
-    m_Layout = BrokerLayout::merge(m_SavedLayout, ids);
+    m_LiveIds = ids;
+    m_FullLayout = BrokerLayout::merge(m_SavedLayout, ids);
+    m_Layout = BrokerLayout::visible(m_FullLayout, ids);
 
     auto inUse = [](const QVariantMap& host) {
         return host.value(QStringLiteral("busy")).toBool() ||
@@ -404,7 +406,8 @@ void BrokerController::rebuildLayout()
     emit layoutChanged();
 }
 
-// A change the user made: it becomes the saved arrangement.
+// A change the user made (applied to the full arrangement, so workstations
+// missing from the current list keep their place): it becomes the saved one.
 void BrokerController::commitLayout(const BrokerLayout::Layout& layout)
 {
     m_SavedLayout = layout;
@@ -417,9 +420,12 @@ void BrokerController::commitLayout(const BrokerLayout::Layout& layout)
 
 void BrokerController::moveItem(QString containerId, QString itemId, bool isFolder, int toIndex)
 {
-    BrokerLayout::Layout layout = m_Layout;
-    const bool moved = containerId.isEmpty() ? BrokerLayout::moveTopLevel(layout, itemId, isFolder, toIndex)
-                                             : BrokerLayout::moveInFolder(layout, containerId, itemId, toIndex);
+    BrokerLayout::Layout layout = m_FullLayout;
+    // toIndex is the index of the tile the item is dropped before, as the
+    // user sees it (workstations that are not live are not in that list).
+    const bool moved = containerId.isEmpty()
+        ? BrokerLayout::moveTopLevelVisible(layout, m_LiveIds, itemId, isFolder, toIndex)
+        : BrokerLayout::moveInFolderVisible(layout, m_LiveIds, containerId, itemId, toIndex);
     if (moved) {
         commitLayout(layout);
     }
@@ -427,7 +433,7 @@ void BrokerController::moveItem(QString containerId, QString itemId, bool isFold
 
 QString BrokerController::createFolder(QString draggedHostId, QString targetHostId)
 {
-    BrokerLayout::Layout layout = m_Layout;
+    BrokerLayout::Layout layout = m_FullLayout;
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!BrokerLayout::createFolder(layout, draggedHostId, targetHostId, id, tr("Folder"))) {
         return QString();
@@ -438,7 +444,7 @@ QString BrokerController::createFolder(QString draggedHostId, QString targetHost
 
 void BrokerController::addToFolder(QString hostId, QString folderId)
 {
-    BrokerLayout::Layout layout = m_Layout;
+    BrokerLayout::Layout layout = m_FullLayout;
     if (BrokerLayout::addToFolder(layout, hostId, folderId)) {
         commitLayout(layout);
     }
@@ -446,7 +452,7 @@ void BrokerController::addToFolder(QString hostId, QString folderId)
 
 void BrokerController::moveOutOfFolder(QString hostId)
 {
-    BrokerLayout::Layout layout = m_Layout;
+    BrokerLayout::Layout layout = m_FullLayout;
     if (BrokerLayout::removeFromFolder(layout, hostId)) {
         commitLayout(layout);
     }
@@ -454,7 +460,7 @@ void BrokerController::moveOutOfFolder(QString hostId)
 
 void BrokerController::removeFolder(QString folderId)
 {
-    BrokerLayout::Layout layout = m_Layout;
+    BrokerLayout::Layout layout = m_FullLayout;
     if (BrokerLayout::removeFolder(layout, folderId)) {
         commitLayout(layout);
     }
@@ -462,7 +468,7 @@ void BrokerController::removeFolder(QString folderId)
 
 void BrokerController::renameFolder(QString folderId, QString name)
 {
-    BrokerLayout::Layout layout = m_Layout;
+    BrokerLayout::Layout layout = m_FullLayout;
     if (BrokerLayout::renameFolder(layout, folderId, name)) {
         commitLayout(layout);
     }

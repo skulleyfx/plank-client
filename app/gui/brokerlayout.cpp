@@ -156,27 +156,17 @@ void normalize(Layout& layout)
 
 Layout merge(const Layout& saved, const QStringList& liveHostIds)
 {
-    const QSet<QString> live = QSet<QString>(liveHostIds.begin(), liveHostIds.end());
-    Layout result;
+    Layout result = saved;
     QSet<QString> placed;
-    for (const Item& item : saved.items) {
-        Item copy = item;
+    for (const Item& item : result.items) {
         if (item.isFolder) {
-            copy.hosts.clear();
             for (const QString& host : item.hosts) {
-                if (live.contains(host) && !placed.contains(host)) {
-                    placed.insert(host);
-                    copy.hosts.append(host);
-                }
+                placed.insert(host);
             }
-        }
-        else if (!live.contains(item.id) || placed.contains(item.id)) {
-            continue;
         }
         else {
             placed.insert(item.id);
         }
-        result.items.append(copy);
     }
     for (const QString& host : liveHostIds) {
         if (!placed.contains(host)) {
@@ -190,21 +180,48 @@ Layout merge(const Layout& saved, const QStringList& liveHostIds)
     return result;
 }
 
-bool moveTopLevel(Layout& layout, const QString& itemId, bool isFolder, int toIndex)
+Layout visible(const Layout& full, const QStringList& liveHostIds)
+{
+    const QSet<QString> live = QSet<QString>(liveHostIds.begin(), liveHostIds.end());
+    Layout result;
+    for (const Item& item : full.items) {
+        if (!item.isFolder) {
+            if (live.contains(item.id)) {
+                result.items.append(item);
+            }
+            continue;
+        }
+        Item copy = item;
+        copy.hosts.clear();
+        for (const QString& host : item.hosts) {
+            if (live.contains(host)) {
+                copy.hosts.append(host);
+            }
+        }
+        if (!copy.hosts.isEmpty()) {
+            result.items.append(copy);
+        }
+    }
+    return result;
+}
+
+bool moveTopLevel(Layout& layout, const QString& itemId, bool isFolder, int beforeIndex)
 {
     const int from = layout.indexOfItem(itemId, isFolder);
     if (from < 0) {
         return false;
     }
-    toIndex = qBound(0, toIndex, layout.items.size() - 1);
-    if (toIndex == from) {
+    // "Insert before beforeIndex": moving forward, the removal shifts the slot.
+    int to = beforeIndex > from ? beforeIndex - 1 : beforeIndex;
+    to = qBound(0, to, layout.items.size() - 1);
+    if (to == from) {
         return false;
     }
-    layout.items.move(from, toIndex);
+    layout.items.move(from, to);
     return true;
 }
 
-bool moveInFolder(Layout& layout, const QString& folderId, const QString& hostId, int toIndex)
+bool moveInFolder(Layout& layout, const QString& folderId, const QString& hostId, int beforeIndex)
 {
     const int f = layout.indexOfFolder(folderId);
     if (f < 0) {
@@ -215,12 +232,53 @@ bool moveInFolder(Layout& layout, const QString& folderId, const QString& hostId
     if (from < 0) {
         return false;
     }
-    toIndex = qBound(0, toIndex, hosts.size() - 1);
-    if (toIndex == from) {
+    int to = beforeIndex > from ? beforeIndex - 1 : beforeIndex;
+    to = qBound(0, to, hosts.size() - 1);
+    if (to == from) {
         return false;
     }
-    hosts.move(from, toIndex);
+    hosts.move(from, to);
     return true;
+}
+
+bool moveTopLevelVisible(Layout& full, const QStringList& liveHostIds, const QString& itemId, bool isFolder,
+                         int beforeVisibleIndex)
+{
+    const QSet<QString> live = QSet<QString>(liveHostIds.begin(), liveHostIds.end());
+    QVector<int> shown;
+    for (int i = 0; i < full.items.size(); ++i) {
+        const Item& item = full.items[i];
+        bool any = !item.isFolder && live.contains(item.id);
+        for (int j = 0; item.isFolder && !any && j < item.hosts.size(); ++j) {
+            any = live.contains(item.hosts[j]);
+        }
+        if (any) {
+            shown.append(i);
+        }
+    }
+    const int before = (beforeVisibleIndex >= 0 && beforeVisibleIndex < shown.size()) ? shown[beforeVisibleIndex]
+                                                                                       : full.items.size();
+    return moveTopLevel(full, itemId, isFolder, before);
+}
+
+bool moveInFolderVisible(Layout& full, const QStringList& liveHostIds, const QString& folderId,
+                         const QString& hostId, int beforeVisibleIndex)
+{
+    const int f = full.indexOfFolder(folderId);
+    if (f < 0) {
+        return false;
+    }
+    const QSet<QString> live = QSet<QString>(liveHostIds.begin(), liveHostIds.end());
+    const QStringList& hosts = full.items[f].hosts;
+    QVector<int> shown;
+    for (int i = 0; i < hosts.size(); ++i) {
+        if (live.contains(hosts[i])) {
+            shown.append(i);
+        }
+    }
+    const int before = (beforeVisibleIndex >= 0 && beforeVisibleIndex < shown.size()) ? shown[beforeVisibleIndex]
+                                                                                       : hosts.size();
+    return moveInFolder(full, folderId, hostId, before);
 }
 
 bool createFolder(Layout& layout, const QString& draggedHostId, const QString& targetHostId,

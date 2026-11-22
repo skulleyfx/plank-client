@@ -487,8 +487,7 @@ inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
                 !(name.isString() || name.isUndefined() || name.isNull()) ||
                 !(inUseBy.isString() || inUseBy.isNull() || inUseBy.isUndefined()) ||
                 !(connectedUsers.isArray() || connectedUsers.isUndefined()) ||
-                !(reason.isString() || reason.isNull() || reason.isUndefined()) ||
-                !(specs.isString() || specs.isNull() || specs.isUndefined())) {
+                !(reason.isString() || reason.isNull() || reason.isUndefined())) {
             return false;
         }
         host.name = name.toString();
@@ -503,14 +502,19 @@ inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
         }
         host.connectable = connectable.toBool();
         host.reason = reason.toString();
-        host.specs = specs.toString().trimmed();
+        // The hardware label is cosmetic: anything that is not a clean short
+        // string is ignored; it never fails the host list.
+        if (specs.isString()) {
+            const QString label = specs.toString().trimmed();
+            if (isDisplayText(label, 200)) host.specs = label;
+        }
         // An invalid image hash is ignored; it never fails the host list.
         const QJsonValue imageSha = entry.value(QStringLiteral("image_sha256"));
         if (imageSha.isString() && isCanonicalSha256Hex(imageSha.toString())) {
             host.imageSha256 = imageSha.toString();
         }
         if (!isDisplayText(host.name, 253) || !isDisplayText(host.inUseBy, 255) ||
-                !isDisplayText(host.reason, 200) || !isDisplayText(host.specs, 200)) {
+                !isDisplayText(host.reason, 200)) {
             return false;
         }
         parsed.append(host);

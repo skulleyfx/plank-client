@@ -96,6 +96,7 @@ private slots:
     void layoutFolderCreateAddRemoveDissolve();
     void layoutRemoveFolderAndRename();
     void layoutMoves();
+    void layoutKeepsOfflineHostsOnEdit();
     void layoutJsonRoundTrip();
     void layoutCorruptJson();
     void hostImageSha();
@@ -342,14 +343,20 @@ void TestPlankBroker::hostsSpecs()
     QCOMPARE(hosts.at(0).specs, QStringLiteral("Ryzen 9 7950X | 128 GB"));
     QVERIFY(hosts.at(1).specs.isEmpty());
     QVERIFY(hosts.at(2).specs.isEmpty());
-    // Wrong types, control characters and over-long labels refuse the list.
-    QVERIFY(!parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":5}]})", hosts));
-    QVERIFY(!parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":["x"]}]})", hosts));
-    QVERIFY(!parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":"a\u0007b"}]})", hosts));
+    // Wrong types, control characters and over-long labels are ignored: the
+    // list is still accepted, with empty specs.
+    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":5}]})", hosts));
+    QCOMPARE(hosts.size(), 1);
+    QVERIFY(hosts.at(0).specs.isEmpty());
+    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":["x"]}]})", hosts));
+    QVERIFY(hosts.at(0).specs.isEmpty());
+    QVERIFY(parseHosts(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":"a\u0007b"}]})", hosts));
+    QVERIFY(hosts.at(0).specs.isEmpty());
     const QByteArray longBody = QByteArray(R"({"hosts":[{"id":"ws1","online":true,"connectable":true,"specs":")") +
                                 QByteArray(201, 'x') + R"("}]})";
-    QVERIFY(!parseHosts(longBody, hosts));
-    QVERIFY(hosts.isEmpty());
+    QVERIFY(parseHosts(longBody, hosts));
+    QCOMPARE(hosts.size(), 1);
+    QVERIFY(hosts.at(0).specs.isEmpty());
 }
 
 void TestPlankBroker::hostsRejectsBadEntry()
@@ -761,17 +768,18 @@ void TestPlankBroker::layoutMergeWithLiveHosts()
 {
     BrokerLayout::Layout saved;
     saved.items = {hostItem("c"), folderItem("F1", "Edit", {"a", "gone", "b"}), hostItem("old"), hostItem("c")};
-    // old vanished, d and e are new (live order), duplicate c is dropped
+    // The full layout keeps hosts that are not live; d and e are new (live
+    // order), duplicate c is dropped
     BrokerLayout::Layout merged = BrokerLayout::merge(saved, {"a", "b", "c", "d", "e"});
-    QCOMPARE(describe(merged), QStringLiteral("c F1[a,b] d e"));
-    // a folder reduced to one live member dissolves in place
-    merged = BrokerLayout::merge(saved, {"a", "c"});
-    QCOMPARE(describe(merged), QStringLiteral("c a"));
-    // a folder with no live member disappears; empty saved layout keeps live order
-    merged = BrokerLayout::merge(saved, {"c"});
-    QCOMPARE(describe(merged), QStringLiteral("c"));
+    QCOMPARE(describe(merged), QStringLiteral("c F1[a,gone,b] old d e"));
+    // what is shown: offline hosts are left out
+    QCOMPARE(describe(BrokerLayout::visible(merged, {"a", "b", "c", "d", "e"})), QStringLiteral("c F1[a,b] d e"));
+    // a folder with one live member still shows (it still has two members)
+    QCOMPARE(describe(BrokerLayout::visible(merged, {"a", "c"})), QStringLiteral("c F1[a]"));
+    // a folder with no live member is not shown; its place is kept in the full layout
+    QCOMPARE(describe(BrokerLayout::visible(merged, {"c"})), QStringLiteral("c"));
     QCOMPARE(describe(BrokerLayout::merge(BrokerLayout::Layout(), {"x", "y", "x"})), QStringLiteral("x y"));
-    QVERIFY(BrokerLayout::merge(saved, {}).items.isEmpty());
+    QVERIFY(BrokerLayout::visible(merged, {}).items.isEmpty());
 }
 
 void TestPlankBroker::layoutFolderCreateAddRemoveDissolve()
@@ -824,15 +832,63 @@ void TestPlankBroker::layoutMoves()
 {
     BrokerLayout::Layout layout;
     layout.items = {hostItem("a"), hostItem("b"), folderItem("F1", "X", {"c", "d", "e"}), hostItem("f")};
+    // forward: insert BEFORE the item at index 2 (F1), so a lands between b and F1
     QVERIFY(BrokerLayout::moveTopLevel(layout, "a", false, 2));
-    QCOMPARE(describe(layout), QStringLiteral("b F1[c,d,e] a f"));
-    QVERIFY(BrokerLayout::moveTopLevel(layout, "F1", true, 99)); // clamped
-    QCOMPARE(describe(layout), QStringLiteral("b a f F1[c,d,e]"));
-    QVERIFY(!BrokerLayout::moveTopLevel(layout, "b", false, 0));
+    QCOMPARE(describe(layout), QStringLiteral("b a F1[c,d,e] f"));
+    // backward: f before the item at index 0
+    QVERIFY(BrokerLayout::moveTopLevel(layout, "f", false, 0));
+    QCOMPARE(describe(layout), QStringLiteral("f b a F1[c,d,e]"));
+    // dropping right after itself, or before itself, changes nothing
+    QVERIFY(!BrokerLayout::moveTopLevel(layout, "b", false, 1));
+    QVERIFY(!BrokerLayout::moveTopLevel(layout, "b", false, 2));
+    // end of the list (empty space): index past the last item
+    QVERIFY(!BrokerLayout::moveTopLevel(layout, "F1", true, 4)); // already last
+    QVERIFY(BrokerLayout::moveTopLevel(layout, "f", false, 99)); // clamped
+    QCOMPARE(describe(layout), QStringLiteral("b a F1[c,d,e] f"));
     QVERIFY(!BrokerLayout::moveTopLevel(layout, "F1", false, 0)); // kind must match
+    // inside a folder: forward and backward
+    QVERIFY(BrokerLayout::moveInFolder(layout, "F1", "c", 2));
+    QCOMPARE(describe(layout), QStringLiteral("b a F1[d,c,e] f"));
     QVERIFY(BrokerLayout::moveInFolder(layout, "F1", "e", 0));
-    QCOMPARE(describe(layout), QStringLiteral("b a f F1[e,c,d]"));
+    QCOMPARE(describe(layout), QStringLiteral("b a F1[e,d,c] f"));
+    QVERIFY(BrokerLayout::moveInFolder(layout, "F1", "e", 3));
+    QCOMPARE(describe(layout), QStringLiteral("b a F1[d,c,e] f"));
     QVERIFY(!BrokerLayout::moveInFolder(layout, "F1", "a", 0));
+}
+
+void TestPlankBroker::layoutKeepsOfflineHostsOnEdit()
+{
+    // "b" is missing from this poll; it keeps its place and its folder
+    BrokerLayout::Layout saved;
+    saved.items = {hostItem("a"), hostItem("b"), hostItem("c"), folderItem("F1", "X", {"d", "e"})};
+    const QStringList live = {"a", "c", "d", "e"};
+    BrokerLayout::Layout full = BrokerLayout::merge(saved, live);
+    QCOMPARE(describe(BrokerLayout::visible(full, live)), QStringLiteral("a c F1[d,e]"));
+    // visible index 1 is c: move a before the folder (visible index 2)
+    QVERIFY(BrokerLayout::moveTopLevelVisible(full, live, "a", false, 2));
+    QCOMPARE(describe(full), QStringLiteral("b c a F1[d,e]"));
+    // move F1 before c (visible index 0 is now c): b stays where it was
+    QVERIFY(BrokerLayout::moveTopLevelVisible(full, live, "F1", true, 0));
+    QCOMPARE(describe(full), QStringLiteral("b F1[d,e] c a"));
+    // reappears: still in place
+    QCOMPARE(describe(BrokerLayout::visible(BrokerLayout::merge(full, {"a", "b", "c", "d", "e"}),
+                                            {"a", "b", "c", "d", "e"})),
+             QStringLiteral("b F1[d,e] c a"));
+
+    // a folder member that is missing keeps its folder through an unrelated edit
+    BrokerLayout::Layout saved2;
+    saved2.items = {hostItem("a"), folderItem("F1", "X", {"b", "c"}), hostItem("d")};
+    const QStringList live2 = {"a", "b", "d"}; // c missing
+    BrokerLayout::Layout full2 = BrokerLayout::merge(saved2, live2);
+    QCOMPARE(describe(BrokerLayout::visible(full2, live2)), QStringLiteral("a F1[b] d"));
+    QVERIFY(BrokerLayout::moveTopLevelVisible(full2, live2, "d", false, 0));
+    QCOMPARE(describe(full2), QStringLiteral("d a F1[b,c]"));
+    // adding another host to the folder keeps the offline member too
+    QVERIFY(BrokerLayout::addToFolder(full2, "a", "F1"));
+    QCOMPARE(describe(full2), QStringLiteral("d F1[b,c,a]"));
+    // moving a member within the folder counts only live members
+    QVERIFY(BrokerLayout::moveInFolderVisible(full2, {"a", "b", "d"}, "F1", "a", 0));
+    QCOMPARE(describe(full2), QStringLiteral("d F1[a,b,c]"));
 }
 
 void TestPlankBroker::layoutJsonRoundTrip()

@@ -178,7 +178,11 @@ private:
     // the live host list, and what QML shows.
     QString m_LayoutPrefix;
     BrokerLayout::Layout m_SavedLayout;
+    // Full arrangement (saved + new live hosts, including hosts not live right
+    // now): user edits are applied to this one. m_Layout is what is shown.
+    BrokerLayout::Layout m_FullLayout;
     BrokerLayout::Layout m_Layout;
+    QStringList m_LiveIds;
     QVariantList m_LayoutItems;
     quint64 m_Generation = 0;
 

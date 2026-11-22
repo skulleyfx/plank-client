@@ -47,10 +47,18 @@ constexpr int MaximumFolderNameLength = 64;
 Layout parse(const QByteArray& json);
 QByteArray toJson(const Layout& layout);
 
-// Saved layout against the live workstation list: unknown workstations are
-// dropped, new ones go at the end in live order, duplicates are removed and
-// folders left with fewer than two members dissolve (see normalize).
+// Saved layout plus the live workstation list: the FULL arrangement. Saved
+// workstations that are not live right now (offline, or missing from one broker
+// poll) keep their place and folder membership; new live ones go at the end in
+// live order; duplicates are removed. Folders with fewer than two members
+// (counting offline ones) dissolve (see normalize). Edits are applied to this
+// full layout and saved, so nothing is lost because a host was missing.
 Layout merge(const Layout& saved, const QStringList& liveHostIds);
+
+// What the user sees: the full layout without workstations that are not live,
+// and without folders that have no live member. A folder with a single live
+// member still shows as a folder.
+Layout visible(const Layout& full, const QStringList& liveHostIds);
 
 // Dissolves folders with one member (it takes the folder's place), removes
 // empty folders, duplicate hosts and duplicate/empty folder ids.
@@ -59,11 +67,18 @@ void normalize(Layout& layout);
 // Trims, limits the length and falls back to "Folder".
 QString cleanFolderName(const QString& name);
 
-// Moves a top-level item (host or folder, by id) to toIndex among the top
-// level items (index in the list as it is before the move; clamped).
-bool moveTopLevel(Layout& layout, const QString& itemId, bool isFolder, int toIndex);
-// Moves a member within its folder to toIndex (clamped).
-bool moveInFolder(Layout& layout, const QString& folderId, const QString& hostId, int toIndex);
+// Moves a top-level item (host or folder, by id) to sit BEFORE the item that
+// is at beforeIndex (index in the list as it is before the move). An index at
+// or past the end means "to the end". Returns false when nothing changes.
+bool moveTopLevel(Layout& layout, const QString& itemId, bool isFolder, int beforeIndex);
+// Same for a member within its folder.
+bool moveInFolder(Layout& layout, const QString& folderId, const QString& hostId, int beforeIndex);
+// The same moves, where beforeIndex counts only what visible() shows (the
+// index the UI knows); offline items in between keep their places.
+bool moveTopLevelVisible(Layout& full, const QStringList& liveHostIds, const QString& itemId, bool isFolder,
+                         int beforeVisibleIndex);
+bool moveInFolderVisible(Layout& full, const QStringList& liveHostIds, const QString& folderId,
+                         const QString& hostId, int beforeVisibleIndex);
 
 // Two top-level workstations become a new folder at target's position,
 // holding target then dragged. Returns false (layout unchanged) otherwise.
