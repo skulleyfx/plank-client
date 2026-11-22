@@ -825,9 +825,13 @@ Item {
             readonly property int columns: Math.max(1, Math.floor(width / targetCellWidth))
             // Reflows with the window: the whole width is shared between the columns
             cellWidth: Math.floor(width / columns)
-            // picture is square and fills the tile width; 124 px below for
-            // the name, specs, "in use" line and status line
-            cellHeight: cellWidth + 124
+            // The specs line wraps on narrow tiles: reserve the lines the
+            // longest label needs at this width so every tile stays the same
+            // height (labels are about 45 characters, ~300 px on one line).
+            readonly property int specsLines: cellWidth < 200 ? 3 : (cellWidth < 300 ? 2 : 1)
+            // picture is square and fills the tile width; below it the name,
+            // the specs (1-3 lines of 18 px), the "in use" line and the status
+            cellHeight: cellWidth + 106 + specsLines * 18
 
             model: BrokerController.signedIn ? brokerView.viewItems : []
 
@@ -1012,12 +1016,14 @@ Item {
                         // even when empty so tile heights stay the same
                         BrandLabel {
                             Layout.fillWidth: true
-                            Layout.preferredHeight: 18
+                            Layout.preferredHeight: hostGrid.specsLines * 18
                             visible: !tile.isFolder
                             text: tile.specsLine !== "" ? tile.specsLine : "\u00A0"
                             color: brand.mutedText
+                            verticalAlignment: Text.AlignTop
+                            wrapMode: Text.WordWrap
                             elide: Label.ElideRight
-                            maximumLineCount: 1
+                            maximumLineCount: hostGrid.specsLines
                         }
                         // Who is on the workstation; fixed height so tiles stay aligned
                         BrandLabel {
