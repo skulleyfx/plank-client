@@ -687,6 +687,13 @@ private:
             trustAddress = m_Computer->manualAddress.isNull() ? address : m_Computer->manualAddress;
         }
         NvHTTP http(address, nam);
+        {
+            QReadLocker lock(&m_Computer->lock);
+            if (m_Computer->brokerLease) {
+                http.setPinnedCertificateSha256(m_Computer->brokerHostCertSha256);
+                if (m_Computer->brokerRetired || !http.isCertificatePinned()) return false;
+            }
+        }
         http.setTrustAddress(trustAddress);
         http.setPlankSessionToken(sessionToken, sessionIdentity);
 
@@ -1344,6 +1351,8 @@ private:
             // authorized with a previous (possibly expired) session token.
             NvAddress address;
             NvAddress trustAddress;
+            bool leased;
+            QString leasePin;
             {
                 QReadLocker lock(&m_Computer->lock);
                 if (m_Computer->brokerRetired) {
@@ -1351,8 +1360,19 @@ private:
                 }
                 address = m_Computer->activeAddress;
                 trustAddress = m_Computer->manualAddress.isNull() ? address : m_Computer->manualAddress;
+                leased = m_Computer->brokerLease;
+                leasePin = m_Computer->brokerHostCertSha256;
             }
             NvHTTP http(address);
+            if (leased) {
+                // Pin from the bookmark itself, never only from the global
+                // table: a lease retired (and its relay port re-leased) since
+                // the check above must not leave this sign-in unpinned.
+                http.setPinnedCertificateSha256(leasePin);
+                if (!http.isCertificatePinned()) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
+            }
             http.setTrustAddress(trustAddress);
             if (m_TrustDecision) http.setTrustPrompt([this](const HostIdentityChangedException& change) {
                 emit authenticationTrustRequested(m_Computer, change.endpoint,
@@ -1854,17 +1874,12 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
     NvComputer* bookmark = nullptr;
     {
         QWriteLocker lock(&m_Lock);
-        // A saved bookmark already uses this address and port (for example
-        // the office LAN route of a "direct" lease). It is left untouched
-        // (and unpinned: it keeps its own trust) and is the entry to connect to.
-        for (NvComputer* existing : std::as_const(m_KnownHosts)) {
-            QReadLocker existingLock(&existing->lock);
-            if (!existing->brokerLease && existing->manualBookmark &&
-                    existing->manualAddress == address) {
-                m_BrokerTargetUuid = existing->uuid;
-                return QString();
-            }
-        }
+        // Always a pinned lease bookmark, even when a saved bookmark already
+        // uses this address and port (the office LAN route of a "direct"
+        // lease): connecting through the saved one would trust whatever its
+        // own trust store says (or enrol on first use) instead of the
+        // certificate the broker vouched for. While the lease lasts the pin
+        // applies to that address:port for every bookmark.
 
         bookmark = new NvComputer(address, nickname.trimmed(),
                                   StreamingPreferences::PLANK_PROFILE_H264_10BIT_444,
