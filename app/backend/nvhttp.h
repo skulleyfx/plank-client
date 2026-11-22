@@ -179,6 +179,15 @@ public:
     // address-only instances used for polling and sign-in. Thread safe.
     bool isCertificatePinned() const { return !m_PinnedCertificateSha256.isEmpty(); }
 
+    // A request to a broker lease bookmark: pin it from the bookmark's own
+    // broker-vouched certificate, never only from the endpoint table above
+    // (a retire and re-lease of the same relay port can change that table
+    // between the caller's checks and the request). Always leaves this
+    // instance pinned; an empty or malformed pin becomes a digest nothing
+    // matches. Returns false when the caller must not send anything: the
+    // pin is unusable, or (retired) the lease has ended.
+    bool pinToBrokerLease(const QString& sha256Hex, bool retired);
+
     static void registerPinnedEndpoint(const NvAddress& address, const QString& sha256Hex);
     static void unregisterPinnedEndpoint(const NvAddress& address);
 

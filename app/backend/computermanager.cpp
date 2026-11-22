@@ -2,6 +2,7 @@
 #include "nvhttp.h"
 #include "settings/plankclientpolicy.h"
 #include "plankautotune.h"
+#include "plankbroker.h"
 
 #include <Limelight.h>
 #include <QtEndian>
@@ -605,14 +606,25 @@ private:
     {
         QString sessionToken;
         QString pinnedCertificate;
+        bool leased;
+        bool retired;
         {
             QReadLocker lock(&m_Computer->lock);
             sessionToken = m_Computer->sessionToken;
             pinnedCertificate = m_Computer->brokerHostCertSha256;
+            leased = m_Computer->brokerLease;
+            retired = m_Computer->brokerRetired;
         }
         NvHTTP http(address, nam);
-        if (!pinnedCertificate.isEmpty()) {
+        if (leased) {
             // A broker lease: the token only ever goes to the vouched host.
+            // Pinned from the bookmark itself, never only from the endpoint
+            // table; a retired or unusable pin sends nothing.
+            if (!http.pinToBrokerLease(pinnedCertificate, retired)) {
+                return false;
+            }
+        }
+        else if (!pinnedCertificate.isEmpty()) {
             http.setPinnedCertificateSha256(pinnedCertificate);
         }
         http.setPlankSessionToken(sessionToken);
@@ -1249,6 +1261,7 @@ private:
             NvAddress address;
             QString hostVersion;
             QString pinnedCertificate;
+            bool leased;
             {
                 QReadLocker lock(&m_Computer->lock);
                 if (m_Computer->brokerRetired) {
@@ -1257,9 +1270,19 @@ private:
                 address = m_Computer->activeAddress;
                 hostVersion = m_Computer->plankHostVersion;
                 pinnedCertificate = m_Computer->brokerHostCertSha256;
+                leased = m_Computer->brokerLease;
             }
             NvHTTP http(address);
-            if (!pinnedCertificate.isEmpty()) {
+            if (leased) {
+                // Pin from the bookmark itself, never only from the endpoint
+                // table: a lease retired (and its relay port re-leased) since
+                // the check above must not leave this sign-in unpinned. An
+                // unusable pin sends no credentials.
+                if (!http.pinToBrokerLease(pinnedCertificate, false)) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
+            }
+            else if (!pinnedCertificate.isEmpty()) {
                 http.setPinnedCertificateSha256(pinnedCertificate);
             }
             http.setPlankHostVersion(hostVersion);
@@ -1624,13 +1647,14 @@ void ComputerManager::addNewHostManually(QString address, QString nickname,
                 QReadLocker computerLock(&computer->lock);
                 if (computer->manualAddress == manualAddress) {
                     // A remote access (broker) bookmark is never adopted or
-                    // edited as an ordinary one.
+                    // edited as an ordinary one. A saved bookmark at the
+                    // same address (a "direct" lease) still is.
                     if (computer->brokerLease) {
                         blockedByBroker = true;
+                        continue;
                     }
-                    else {
-                        bookmark = computer;
-                    }
+                    bookmark = computer;
+                    blockedByBroker = false;
                     break;
                 }
             }
@@ -1796,59 +1820,67 @@ QString ComputerManager::addBrokerHost(QString hostId, QString endpoint, int por
     }
 
     NvComputer* bookmark = nullptr;
-    bool sameAddressEntry = false;
     {
         QWriteLocker lock(&m_Lock);
+        // Always a pinned lease bookmark, even when a saved bookmark already
+        // uses this address and port (the office LAN route of a "direct"
+        // lease): connecting through the saved one would trust whatever that
+        // bookmark reaches instead of the certificate the broker vouched for.
+        // The lease bookmark has its own key (never the address-derived uuid
+        // of a saved bookmark), so the saved one is never replaced, modified
+        // or persisted with lease state. While the lease lasts the pin
+        // applies to that address:port for every bookmark (the endpoint
+        // table), so the saved one's polling only ever reaches the vouched
+        // host too.
         // Remote links are narrower than the LAN: start from the 8-bit
         // 4:2:0 profile with the stock bitrates.
-        NvComputer* candidate = new NvComputer(address, nickname.trimmed(),
-                                               StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420,
-                                               0, StreamingPreferences::plankDefaultProfileBitrates());
-        NvComputer* existing = m_KnownHosts.value(candidate->uuid);
-        if (existing != nullptr) {
-            // An ordinary bookmark already uses this address and port (for
-            // example the office LAN route). It is left untouched and is
-            // the entry to connect to.
-            sameAddressEntry = true;
-            m_BrokerTargetUuid = candidate->uuid;
-            delete candidate;
-        }
-        else {
-            bookmark = candidate;
-            // Stream settings. Precedence: the user's settings for this
-            // workstation, then a saved bookmark for the same workstation
-            // (by name; by host uuid once it has been polled), then Auto.
-            // Memory only: the transient bookmark is never persisted.
-            {
-                StreamBundle bundle;
-                int source = 1;
-                if (loadExplicitBundle(hostId, bundle)) {
-                    source = 3;
+        bookmark = new NvComputer(address, nickname.trimmed(),
+                                  StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_420,
+                                  0, StreamingPreferences::plankDefaultProfileBitrates());
+        bookmark->uuid = PlankBroker::leaseBookmarkUuid(hostId, address.toString());
+        Q_ASSERT(!m_KnownHosts.contains(bookmark->uuid));
+
+        // Stream settings. Precedence: the user's settings for this
+        // workstation, then a saved bookmark for the same workstation (at
+        // this very address and port, else by name; by host uuid once it has
+        // been polled), then Auto. Memory only: the transient bookmark is
+        // never persisted, and the saved bookmark is only read.
+        {
+            StreamBundle bundle;
+            int source = 1;
+            if (loadExplicitBundle(hostId, bundle)) {
+                source = 3;
+            }
+            else {
+                for (NvComputer* existing : std::as_const(m_KnownHosts)) {
+                    QReadLocker existingLock(&existing->lock);
+                    if (!existing->brokerLease && existing->manualBookmark &&
+                            existing->manualAddress == address) {
+                        bundle = bundleFromComputer(*existing);
+                        source = 2;
+                        break;
+                    }
                 }
-                else if (!brokerName.isEmpty() &&
-                         findSavedBundle(m_KnownHosts, {brokerName}, QString(), bundle)) {
+                if (source == 1 && !brokerName.isEmpty() &&
+                        findSavedBundle(m_KnownHosts, {brokerName}, QString(), bundle)) {
                     source = 2;
                 }
-                if (source == 2) {
-                    importBundleOnce(hostId, bundle);
-                }
-                if (source > 1) {
-                    applyBundle(bookmark, bundle);
-                }
-                bookmark->brokerSettingsSource = source;
             }
-            bookmark->brokerLease = true;
-            bookmark->brokerHostId = hostId;
-            bookmark->brokerHostCertSha256 = hostCertSha256.trimmed().toLower();
-            NvHTTP::registerPinnedEndpoint(address, bookmark->brokerHostCertSha256);
-            m_KnownHosts[bookmark->uuid] = bookmark;
-            m_BrokerTargetUuid = bookmark->uuid;
-            startPollingComputer(bookmark);
+            if (source == 2) {
+                importBundleOnce(hostId, bundle);
+            }
+            if (source > 1) {
+                applyBundle(bookmark, bundle);
+            }
+            bookmark->brokerSettingsSource = source;
         }
-    }
-
-    if (sameAddressEntry) {
-        return QString();
+        bookmark->brokerLease = true;
+        bookmark->brokerHostId = hostId;
+        bookmark->brokerHostCertSha256 = hostCertSha256.trimmed().toLower();
+        NvHTTP::registerPinnedEndpoint(address, bookmark->brokerHostCertSha256);
+        m_KnownHosts[bookmark->uuid] = bookmark;
+        m_BrokerTargetUuid = bookmark->uuid;
+        startPollingComputer(bookmark);
     }
 
     emit computerStateChanged(bookmark);
@@ -2365,6 +2397,17 @@ private:
 
         if (!newComputer->plankAuthentication) {
             qWarning() << "Rejecting a host outside the PLANK protocol";
+            delete newComputer;
+            if (!m_Mdns) {
+                emit computerAddCompleted(false);
+            }
+            return;
+        }
+
+        if (PlankBroker::isLeaseBookmarkUuid(newComputer->uuid)) {
+            // Only lease bookmarks use this key space; a host claiming such
+            // an id must never be folded into (or replace) a lease bookmark.
+            qWarning() << "Rejecting a host with a reserved unique id";
             delete newComputer;
             if (!m_Mdns) {
                 emit computerAddCompleted(false);

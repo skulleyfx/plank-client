@@ -1,6 +1,7 @@
 #include "nvcomputer.h"
 #include "desktopstage.h"
 #include "hostrecovery.h"
+#include "plankbroker.h"
 #include <QCryptographicHash>
 #include <QScopedPointer>
 #include <Limelight.h>
@@ -115,9 +116,23 @@ NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
 {
     setPlankSessionToken(computer->sessionToken);
     m_PlankHostVersion = computer->plankHostVersion;
-    if (!computer->brokerHostCertSha256.isEmpty()) {
+    if (computer->brokerLease) {
+        // Always pinned from the bookmark itself (an unusable pin fails every
+        // request). A retired bookmark keeps its pin, so a Session still
+        // running against it only ever reaches the vouched host.
+        pinToBrokerLease(computer->brokerHostCertSha256, false);
+    }
+    else if (!computer->brokerHostCertSha256.isEmpty()) {
         setPinnedCertificateSha256(computer->brokerHostCertSha256);
     }
+}
+
+bool NvHTTP::pinToBrokerLease(const QString& sha256Hex, bool retired)
+{
+    const QString pin = sha256Hex.trimmed().toLower();
+    const bool usable = PlankBroker::leasePinUsable(pin, false);
+    m_PinnedCertificateSha256 = usable ? QByteArray::fromHex(pin.toLatin1()) : QByteArray(32, '\0');
+    return usable && !retired;
 }
 
 void NvHTTP::setPinnedCertificateSha256(const QString& sha256Hex)

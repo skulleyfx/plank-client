@@ -244,9 +244,10 @@ public:
     // hostCertSha256 is the broker-vouched hex SHA-256 of the host's TLS leaf
     // certificate; every request to this endpoint must match it.
     // Returns an empty string on success, otherwise a user-facing reason.
-    // On success brokerTargetUuid() names the entry to connect to: the new
-    // bookmark, or the saved entry with the same uuid at the same address
-    // (direct route), which is then left untouched.
+    // On success brokerTargetUuid() names the entry to connect to: always the
+    // new, pinned lease bookmark (its own key, see
+    // PlankBroker::leaseBookmarkUuid), even when a saved bookmark uses the
+    // same address and port (direct route); that one is left untouched.
     Q_INVOKABLE QString addBrokerHost(QString hostId, QString endpoint, int port,
                                       QString nickname, QString hostCertSha256);
 

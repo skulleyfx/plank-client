@@ -1855,14 +1855,16 @@ void Session::serviceNdi(Uint64 now)
     NvAddress address;
     QString token;
     QString pinnedCertificate;
+    bool leased;
     {
         QReadLocker lock(&m_Computer->lock);
         address = m_Computer->activeAddress;
         token = m_Computer->sessionToken;
         pinnedCertificate = m_Computer->brokerHostCertSha256;
+        leased = m_Computer->brokerLease;
     }
 
-    m_NdiThread = std::thread([this, request, address, token, pinnedCertificate]() {
+    m_NdiThread = std::thread([this, request, address, token, pinnedCertificate, leased]() {
         QString state;
         QString source;
         QString error;
@@ -1870,7 +1872,13 @@ void Session::serviceNdi(Uint64 now)
         int status = 0;
         try {
             NvHTTP http(address);
-            if (!pinnedCertificate.isEmpty()) {
+            if (leased) {
+                // Pinned from the bookmark itself; never unpinned.
+                if (!http.pinToBrokerLease(pinnedCertificate, false)) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
+            }
+            else if (!pinnedCertificate.isEmpty()) {
                 http.setPinnedCertificateSha256(pinnedCertificate);
             }
             http.setPlankSessionToken(token);
@@ -3387,16 +3395,27 @@ bool Session::startConnectionAsync(bool reconnecting,
             NvAddress address;
             QString resumeTicket;
             QString pinnedCertificate;
+            bool leased;
+            bool retired;
             {
                 QReadLocker lock(&m_Computer->lock);
                 address = m_Computer->activeAddress;
                 resumeTicket = m_Computer->plankResumeTicket;
                 pinnedCertificate = m_Computer->brokerHostCertSha256;
+                leased = m_Computer->brokerLease;
+                retired = m_Computer->brokerRetired;
             }
 
             NvHTTP authentication(address);
-            if (!pinnedCertificate.isEmpty()) {
-                // Credentials only go to the host the broker vouched for.
+            if (leased) {
+                // Credentials only go to the host the broker vouched for,
+                // pinned from the bookmark itself, and only while the lease
+                // lasts.
+                if (!authentication.pinToBrokerLease(pinnedCertificate, retired)) {
+                    throw GfeHttpResponseException(401, "The remote connection has ended");
+                }
+            }
+            else if (!pinnedCertificate.isEmpty()) {
                 authentication.setPinnedCertificateSha256(pinnedCertificate);
             }
             const QString token = authentication.authenticate(
@@ -4544,8 +4563,12 @@ bool Session::finishPlankReconnect(
 class PlankWorkerProbeThread : public QThread
 {
 public:
-    PlankWorkerProbeThread(NvAddress address, QString instance, QString certificate) :
-        m_Address(address), m_Instance(instance), m_Certificate(certificate) { }
+    // leased: a broker lease bookmark; the probe is then pinned to its
+    // broker-vouched certificate (leasePin) and never sent unpinned.
+    PlankWorkerProbeThread(NvAddress address, QString instance, QString certificate,
+                           bool leased, QString leasePin) :
+        m_Address(address), m_Instance(instance), m_Certificate(certificate),
+        m_Leased(leased), m_LeasePin(leasePin) { }
 
     bool replacement() const { return m_Replacement; }
     const QString& instance() const { return m_Instance; }
@@ -4554,6 +4577,9 @@ public:
     {
         try {
             NvHTTP http(m_Address);
+            if (m_Leased && !http.pinToBrokerLease(m_LeasePin, false)) {
+                return;
+            }
             m_Replacement = http.probeWorkerReplacement(m_Instance, m_Certificate);
         } catch (const GfeHttpResponseException&) {
             // Failure is not proof of a replacement; preserve the live stream.
@@ -4565,6 +4591,8 @@ private:
     NvAddress m_Address;
     QString m_Instance;
     QString m_Certificate;
+    bool m_Leased;
+    QString m_LeasePin;
     bool m_Replacement = false;
 };
 
@@ -5290,8 +5318,18 @@ void Session::execInternal()
                     earlyWaitingVisible = true;
                 }
                 if (workerProbe == nullptr && now >= nextWorkerProbe) {
-                    workerProbe = new PlankWorkerProbeThread(m_Computer->activeAddress,
-                                    m_PlankWorkerInstance, m_PlankHostCertificateSha256);
+                    bool leased;
+                    QString leasePin;
+                    NvAddress probeAddress;
+                    {
+                        QReadLocker lock(&m_Computer->lock);
+                        leased = m_Computer->brokerLease;
+                        leasePin = m_Computer->brokerHostCertSha256;
+                        probeAddress = m_Computer->activeAddress;
+                    }
+                    workerProbe = new PlankWorkerProbeThread(probeAddress,
+                                    m_PlankWorkerInstance, m_PlankHostCertificateSha256,
+                                    leased, leasePin);
                     workerProbe->start();
                 }
             } else if (earlyWaitingVisible) {

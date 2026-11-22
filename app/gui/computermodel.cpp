@@ -639,9 +639,11 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
     NvAddress address;
     QString token;
     QString pinnedCertificate;
+    bool leased;
     {
         QReadLocker lock(&computer->lock);
         pinnedCertificate = computer->brokerHostCertSha256;
+        leased = computer->brokerLease;
         if (computer->state != NvComputer::CS_ONLINE ||
                 computer->authorizationState != NvComputer::AS_AUTHORIZED ||
                 computer->sessionToken.isEmpty()) {
@@ -667,10 +669,10 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
     public:
         Task(QPointer<ComputerModel> model, NvComputer* computer,
              NvAddress address, QString token, QString pinnedCertificate,
-             QString stateArgument, bool quiet) :
+             bool leased, QString stateArgument, bool quiet) :
             m_Model(std::move(model)), m_Computer(computer),
             m_Address(std::move(address)), m_Token(std::move(token)),
-            m_PinnedCertificate(std::move(pinnedCertificate)),
+            m_PinnedCertificate(std::move(pinnedCertificate)), m_Leased(leased),
             m_StateArgument(std::move(stateArgument)), m_Quiet(quiet) {}
 
         void run() override
@@ -680,7 +682,13 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
             QString error;
             try {
                 NvHTTP http(m_Address);
-                if (!m_PinnedCertificate.isEmpty()) {
+                if (m_Leased) {
+                    // Pinned from the bookmark itself; never unpinned.
+                    if (!http.pinToBrokerLease(m_PinnedCertificate, false)) {
+                        throw GfeHttpResponseException(401, "The remote connection has ended");
+                    }
+                }
+                else if (!m_PinnedCertificate.isEmpty()) {
                     http.setPinnedCertificateSha256(m_PinnedCertificate);
                 }
                 http.setPlankSessionToken(m_Token);
@@ -711,10 +719,11 @@ void ComputerModel::startNdiRequest(int computerIndex, const QString& stateArgum
         NvAddress m_Address;
         QString m_Token;
         QString m_PinnedCertificate;
+        bool m_Leased;
         QString m_StateArgument;
         bool m_Quiet;
     };
-    QThreadPool::globalInstance()->start(new Task(self, computer, address, token, pinnedCertificate, stateArgument, quiet));
+    QThreadPool::globalInstance()->start(new Task(self, computer, address, token, pinnedCertificate, leased, stateArgument, quiet));
 }
 
 void ComputerModel::finishNdiSwitch(NvComputer* computer, const QString& state,

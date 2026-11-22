@@ -817,4 +817,43 @@ private:
     bool m_Active = false;
 };
 
+// ---------------------------------------------------------------------------
+// Lease bookmarks (the transient host entry for a leased endpoint)
+// ---------------------------------------------------------------------------
+
+// A lease bookmark's key in the host table. It is derived from the broker
+// host id and the leased endpoint, never from the endpoint alone: a saved
+// bookmark for the same address:port (for example the office LAN route of a
+// "direct" lease) keeps its own entry and is never replaced, modified or
+// connected through for the lease. The prefix can never be a saved
+// bookmark's uuid ("plank-bookmark-...") or a host's uniqueid that the
+// client accepts (hosts claiming one are rejected), and the value is never
+// persisted.
+inline QString leaseBookmarkUuidPrefix()
+{
+    return QStringLiteral("plank-broker-lease-");
+}
+
+inline bool isLeaseBookmarkUuid(const QString& uuid)
+{
+    return uuid.startsWith(leaseBookmarkUuidPrefix(), Qt::CaseInsensitive);
+}
+
+// endpoint is NvAddress::toString() of the leased address:port.
+inline QString leaseBookmarkUuid(const QString& hostId, const QString& endpoint)
+{
+    const QByteArray key = hostId.toUtf8() + QByteArray(1, '\n') + endpoint.toLower().toUtf8();
+    return leaseBookmarkUuidPrefix() +
+            QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex().left(32));
+}
+
+// Whether a request to a lease bookmark may be sent at all: only while the
+// bookmark is live and its broker-vouched certificate pin (lower-case hex
+// SHA-256 of the host's TLS leaf) is well formed. Otherwise fail closed:
+// never fall back to an unpinned request.
+inline bool leasePinUsable(const QString& pin, bool retired)
+{
+    return !retired && isCanonicalSha256Hex(pin.trimmed().toLower());
+}
+
 } // namespace PlankBroker

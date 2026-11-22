@@ -104,6 +104,8 @@ private slots:
     void spkiHashMatchesOpenssl();
     void spkiPinMatchAndMismatch();
     void garbageCertificateNeverMatches();
+    void leaseBookmarkUuidIsDistinct();
+    void leasePinFailsClosed();
     void pinNormalization();
     void pinListParsing();
     void brokerAddressParsing_data();
@@ -155,6 +157,40 @@ void TestPlankBroker::garbageCertificateNeverMatches()
     QByteArray truncated = testCert();
     truncated.chop(5);
     QVERIFY(!spkiPinMatches(truncated, { QString::fromLatin1(TestCertSpki) }));
+}
+
+void TestPlankBroker::leaseBookmarkUuidIsDistinct()
+{
+    const QString endpoint = QStringLiteral("198.51.100.50:47989");
+    const QString a = leaseBookmarkUuid(QStringLiteral("host-a"), endpoint);
+    // Deterministic per lease, in its own key space.
+    QCOMPARE(a, leaseBookmarkUuid(QStringLiteral("host-a"), endpoint));
+    QVERIFY(a.startsWith(QStringLiteral("plank-broker-lease-")));
+    QVERIFY(isLeaseBookmarkUuid(a));
+    QCOMPARE(a.size(), leaseBookmarkUuidPrefix().size() + 32);
+    // Never a saved bookmark's address-derived uuid for the same endpoint
+    // (NvComputer: "plank-bookmark-" + sha256(address:port).hex.left(32)).
+    const QString saved = QStringLiteral("plank-bookmark-") + QString::fromLatin1(
+                QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha256).toHex().left(32));
+    QVERIFY(a != saved);
+    QVERIFY(!isLeaseBookmarkUuid(saved));
+    QVERIFY(!isLeaseBookmarkUuid(QStringLiteral("0123ABCD-0000-1111-2222-333344445555")));
+    // Another workstation on the same relay port, or another port, differs.
+    QVERIFY(a != leaseBookmarkUuid(QStringLiteral("host-b"), endpoint));
+    QVERIFY(a != leaseBookmarkUuid(QStringLiteral("host-a"), QStringLiteral("198.51.100.50:47990")));
+    // The separator keeps host id and endpoint apart.
+    QVERIFY(leaseBookmarkUuid(QStringLiteral("ab"), QStringLiteral("c:1")) !=
+            leaseBookmarkUuid(QStringLiteral("a"), QStringLiteral("bc:1")));
+}
+
+void TestPlankBroker::leasePinFailsClosed()
+{
+    QVERIFY(leasePinUsable(pin('a'), false));
+    QVERIFY(leasePinUsable(QStringLiteral(" ") + pin('A') + QStringLiteral(" "), false));
+    QVERIFY(!leasePinUsable(pin('a'), true));
+    QVERIFY(!leasePinUsable(QString(), false));
+    QVERIFY(!leasePinUsable(QStringLiteral("abc"), false));
+    QVERIFY(!leasePinUsable(pin('g'), false));
 }
 
 void TestPlankBroker::pinNormalization()
