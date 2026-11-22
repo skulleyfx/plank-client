@@ -313,11 +313,11 @@ void TestPlankBroker::extraPromptIsUnsupported()
 void TestPlankBroker::hostsParsing()
 {
     QVector<Host> hosts;
-    const QByteArray body = R"({"hosts":[
-        {"id":"ws1.example.org","name":"Flame 1","online":true,"busy":false,"in_use_by":null,
-         "connected_users":[],"connectable":true,"reason":null},
-        {"id":"ws2.example.org","name":null,"online":false,"busy":null,"in_use_by":"bob",
-         "connected_users":["bob"],"connectable":false,"reason":"offline"}]})";
+    const QByteArray body = R"({"hosts":[)"
+        R"({"id":"ws1.example.org","name":"Flame 1","online":true,"busy":false,"in_use_by":null,)"
+         R"("connected_users":[],"connectable":true,"reason":null},)"
+        R"({"id":"ws2.example.org","name":null,"online":false,"busy":null,"in_use_by":"bob",)"
+         R"("connected_users":["bob"],"connectable":false,"reason":"offline"}]})";
     QVERIFY(parseHosts(body, hosts));
     QCOMPARE(hosts.size(), 2);
     QCOMPARE(hosts.at(0).name, QStringLiteral("Flame 1"));
@@ -334,10 +334,10 @@ void TestPlankBroker::hostsParsing()
 void TestPlankBroker::hostsSpecs()
 {
     QVector<Host> hosts;
-    const QByteArray body = R"({"hosts":[
-        {"id":"ws1.example.org","online":true,"connectable":true,"specs":"  Ryzen 9 7950X | 128 GB  "},
-        {"id":"ws2.example.org","online":true,"connectable":true,"specs":null},
-        {"id":"ws3.example.org","online":true,"connectable":true}]})";
+    const QByteArray body = R"({"hosts":[)"
+        R"({"id":"ws1.example.org","online":true,"connectable":true,"specs":"  Ryzen 9 7950X | 128 GB  "},)"
+        R"({"id":"ws2.example.org","online":true,"connectable":true,"specs":null},)"
+        R"({"id":"ws3.example.org","online":true,"connectable":true}]})";
     QVERIFY(parseHosts(body, hosts));
     QCOMPARE(hosts.size(), 3);
     QCOMPARE(hosts.at(0).specs, QStringLiteral("Ryzen 9 7950X | 128 GB"));
@@ -372,8 +372,8 @@ void TestPlankBroker::hostsRejectsBadEntry()
 void TestPlankBroker::leaseAdmissionNone()
 {
     Lease lease;
-    const QByteArray body = QByteArray(R"({"route":"relay","endpoint":"relay.example.org","port":29017,
-        "host_cert_sha256":")") + QByteArray(64, 'a') + R"(","username":"alice","gssapi_token":"","expires_in":30})";
+    const QByteArray body = QByteArray(R"({"route":"relay","endpoint":"relay.example.org","port":29017,)"
+        R"("host_cert_sha256":")") + QByteArray(64, 'a') + R"(","username":"alice","gssapi_token":"","expires_in":30})";
     QVERIFY(parseLease(body, lease));
     QCOMPARE(lease.route, Route::Relay);
     QCOMPARE(lease.endpoint, QStringLiteral("relay.example.org"));
@@ -390,8 +390,8 @@ void TestPlankBroker::leaseWithTokenFlagged()
                        R"(","username":"alice","gssapi_token":"YWJj","expires_in":30})", lease));
     QVERIFY(lease.admissionRequired);
     QVERIFY(parseLease(QByteArray(R"({"endpoint":"203.0.113.9","port":29001,"host_cert_sha256":")") + cert +
-                       R"(","username":"alice","gssapi_token":"","auth_method":"broker_capability",
-                          "broker_token":"v1.a.b","local_username":"x","expires_in":30})", lease));
+                       R"(","username":"alice","gssapi_token":"","auth_method":"broker_capability",)"
+                          R"("broker_token":"v1.a.b","local_username":"x","expires_in":30})", lease));
     QVERIFY(lease.admissionRequired);
 }
 
