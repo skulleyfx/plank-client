@@ -456,6 +456,18 @@ int NvOutputTopology::hostPlatform(int version, int flags)
     return flags == FixedCaptureFlags ? 2 : 1;
 }
 
+int NvOutputTopology::hostPlatform(int version, int flags, const QString& captureSources)
+{
+    const int platform = hostPlatform(version, flags);
+    if (platform != 1) return platform;
+    const QStringList sources = captureSources.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for (const QString& source : sources) {
+        const QString name = source.trimmed();
+        if (name == QLatin1String("ddup") || name == QLatin1String("wgc")) return 3;
+    }
+    return platform;
+}
+
 int NvOutputTopology::hostDisplayPolicy(int version, const QString& policy)
 {
     if (version == 1) {

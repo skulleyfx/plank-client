@@ -105,8 +105,12 @@ struct NvOutputTopology
     // Discovery decides whether to fetch topology; the authenticated JSON
     // parser still validates the complete platform-specific contract.
     static bool supportsDescription(int version, int featureFlags);
-    // UI hint only: unknown=0, Linux=1, macOS=2. Never authorization.
+    // UI hint only: unknown=0, Linux=1, macOS=2, Windows=3. Never
+    // authorization. Windows hosts describe themselves like Linux hosts; only
+    // their advertised capture sources (serverinfo PlankCaptureSources:
+    // "ddup"/"wgc") tell them apart.
     static int hostPlatform(int version, int featureFlags);
+    static int hostPlatform(int version, int featureFlags, const QString& captureSources);
     // Discovery hint only: unknown=-1, virtual-only=0, physical allowed=1.
     static int hostDisplayPolicy(int version, const QString& policy);
     static bool fromJson(const QJsonObject& object, NvOutputTopology& topology,

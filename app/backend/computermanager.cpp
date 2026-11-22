@@ -108,10 +108,10 @@ bool parseProfileBitrates(const QVariantList& values,
 //
 // Mapped onto this Client line's model: a bookmark holds one capture source
 // and one encoding profile (plankprofiles.h catalog), plus layout, virtual
-// modes, scaling, client displays and per-profile bitrates. Hosts do not
-// advertise their encoding modes or capture sources here, so Auto ranks the
-// catalog by host platform (NvOutputTopology::hostPlatform: Linux or macOS)
-// and lets the host refuse (HTTP 400) to move on to the next combination.
+// modes, scaling, client displays and per-profile bitrates. Auto ranks the
+// catalog by host platform (NvOutputTopology::hostPlatform: Linux, macOS or
+// Windows, the last told apart by its advertised capture sources) and lets
+// the host refuse (HTTP 400) to move on to the next combination.
 
 // Host ids are case-insensitive as settings keys.
 QString brokerEncoded(const QString& hostId)
@@ -175,6 +175,7 @@ bool hostNamesMatch(const QStringList& left, const QStringList& right)
 constexpr int HostPlatformUnknown = 0;
 constexpr int HostPlatformLinux = 1;
 constexpr int HostPlatformMac = 2;
+constexpr int HostPlatformWindows = 3;
 
 // The host layout a capture source accepts: ScreenCaptureKit only knows
 // Match Client and its fixed virtual display ("fixed"); the others never
@@ -371,6 +372,18 @@ QVector<AutoCandidate> rankedAutoCandidates(int platform, int featureFlags)
                        StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT});
         return result;
     }
+    if (platform == HostPlatformWindows) {
+        // Our Windows host: "nvfbc" is its automatic capture (DXGI Desktop
+        // Duplication, then Windows.Graphics.Capture) and the only source
+        // name its encoding tuples accept; it has no software (CUDA) H.264
+        // encoder, so only the NVENC profiles. H.264 8-bit 4:4:4 first: the
+        // combination artists' Macs have connected with.
+        result.append({StreamingPreferences::PLANK_PROFILE_NVENC_H264_8BIT_444,
+                       StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT});
+        result.append({StreamingPreferences::PLANK_PROFILE_NVENC_HEVC_8BIT_444,
+                       StreamingPreferences::PLANK_CAPTURE_NVFBC_8BIT});
+        return result;
+    }
     if (platform != HostPlatformLinux) {
         // Nothing known about the host yet: the default saved Linux bookmarks
         // use, with an NVENC profile as the second choice.
@@ -443,7 +456,17 @@ struct AutoChoice
     QString vm1;
     int bitrateKbps = 0;
     QString summary;
+    // Windows host with the resolution on Auto: Match Client asks for the
+    // Mac's own monitor size, which is rarely a qualified virtual mode
+    // (6720x3780, 3024x1964...), so stream one screen at vm1 instead.
+    bool singleScreen = false;
 };
+
+QString autoHostLayout(const QString& layout, const AutoChoice& a)
+{
+    return a.singleScreen && layout == NvOutputTopology::MatchClientHostLayout ?
+                QString::fromLatin1(NvOutputTopology::SingleHostLayout) : layout;
+}
 
 AutoChoice computeAutoChoice(int platform, int featureFlags, int prefProfile, int prefCapture,
                              int attempt, int mask, int curProfile, int curCapture,
@@ -482,6 +505,7 @@ AutoChoice computeAutoChoice(int platform, int featureFlags, int prefProfile, in
     if ((mask & NvComputer::AUTO_RESOLUTION) &&
             r.capture != StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
         r.vm1 = autoVirtualMode(r.profile, curVm1);
+        r.singleScreen = platform == HostPlatformWindows;
     }
     if (mask & NvComputer::AUTO_BITRATE) {
         r.bitrateKbps = StreamingPreferences::plankDefaultBitrateForProfile(r.profile);
@@ -505,6 +529,7 @@ void applyAutoChoice(NvComputer& c, const AutoChoice& a)
     if ((c.plankAutoMask & NvComputer::AUTO_RESOLUTION) &&
             a.capture != StreamingPreferences::PLANK_CAPTURE_SCREENCAPTUREKIT) {
         c.plankVirtualMode1 = a.vm1;
+        c.plankHostLayout = autoHostLayout(c.plankHostLayout, a);
     }
     // A manual second virtual mode may not fit the profile Auto picked.
     if (!virtualModesValidForProfile(c.plankHostLayout, c.plankVirtualMode1,
@@ -538,7 +563,8 @@ int hostLayoutToChoice(const QString& layout)
 // Caller holds c.lock.
 int hostPlatformOf(const NvComputer& c)
 {
-    return NvOutputTopology::hostPlatform(c.plankTopologyVersion, c.plankFeatureFlags);
+    return NvOutputTopology::hostPlatform(c.plankTopologyVersion, c.plankFeatureFlags,
+                                          c.plankCaptureSources);
 }
 
 QString brokerCapsPrefix(const QString& hostId)
@@ -1576,7 +1602,8 @@ public:
                     NvHTTP::getXmlString(info, "PlankHostMetadataVersion") == QLatin1String("1")) {
                 platform = NvOutputTopology::hostPlatform(
                     NvHTTP::getXmlString(info, "PlankTopologyVersion").toInt(),
-                    NvHTTP::getXmlString(info, "PlankFeatureFlags").toInt());
+                    NvHTTP::getXmlString(info, "PlankFeatureFlags").toInt(),
+                    NvHTTP::getXmlString(info, "PlankCaptureSources"));
                 displayPolicy = NvOutputTopology::hostDisplayPolicy(
                     NvHTTP::getXmlString(info, "PlankDisplayPolicyVersion").toInt(),
                     NvHTTP::getXmlString(info, "PlankDisplayPolicy"));
@@ -1872,6 +1899,7 @@ QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName
     }
     if (bundle.autoMask & NvComputer::AUTO_RESOLUTION) {
         bundle.vm1 = choice.vm1;
+        bundle.layout = autoHostLayout(bundle.layout, choice);
     }
     map.insert(QStringLiteral("source"), source);
     map.insert(QStringLiteral("autoMask"), bundle.autoMask);
@@ -1887,7 +1915,7 @@ QVariantMap ComputerManager::brokerHostSettings(QString hostId, QString hostName
     map.insert(QStringLiteral("clientDisplays"), bundle.clientDisplays);
     map.insert(QStringLiteral("profileBitratesKbps"),
                StreamingPreferences::plankProfileBitratesToVariantList(bundle.bitrates));
-    // 0 unknown, 1 Linux, 2 macOS (as PlankCaptureSourceBox.hostPlatform).
+    // 0 unknown, 1 Linux, 2 macOS, 3 Windows (as PlankCaptureSourceBox.hostPlatform).
     map.insert(QStringLiteral("hostPlatform"), platform);
     map.insert(QStringLiteral("autoSummary"), bundle.autoMask != 0 ? choice.summary : QString());
     map.insert(QStringLiteral("lastResult"), lastResult);

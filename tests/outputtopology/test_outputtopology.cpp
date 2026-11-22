@@ -172,6 +172,14 @@ void TestOutputTopology::recognizesDescriptionCapabilities()
     QCOMPARE(NvOutputTopology::hostPlatform(version, linuxFlags), 1);
     QCOMPARE(NvOutputTopology::hostPlatform(version, 0), 0);
     QCOMPARE(NvOutputTopology::hostPlatform(version - 1, fixed), 0);
+    // Windows hosts describe themselves like Linux hosts; their capture
+    // sources tell them apart.
+    QCOMPARE(NvOutputTopology::hostPlatform(version, linuxFlags, QStringLiteral("nvfbc,ddup,wgc")), 3);
+    QCOMPARE(NvOutputTopology::hostPlatform(version, linuxFlags, QStringLiteral("wgc")), 3);
+    QCOMPARE(NvOutputTopology::hostPlatform(version, linuxFlags, QStringLiteral("nvfbc,x11-native10")), 1);
+    QCOMPARE(NvOutputTopology::hostPlatform(version, linuxFlags, QString()), 1);
+    QCOMPARE(NvOutputTopology::hostPlatform(version, fixed, QStringLiteral("ddup")), 2);
+    QCOMPARE(NvOutputTopology::hostPlatform(version, 0, QStringLiteral("ddup")), 0);
 }
 
 void TestOutputTopology::matchesMacClientCanvas()

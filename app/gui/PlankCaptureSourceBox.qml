@@ -25,11 +25,15 @@ PlankComboBox {
         rebuilding = true
         var desired = captureSource
         choices.clear()
-        if (hostPlatform !== 2) {
+        if (hostPlatform === 3) {
+            // Windows host: its "nvfbc" source is automatic capture (DXGI
+            // Desktop Duplication, then Windows.Graphics.Capture).
+            choices.append({text: qsTr("Automatic (DXGI / WGC) — Windows"), val: StreamingPreferences.PLANK_CAPTURE_NVFBC_8BIT})
+        } else if (hostPlatform !== 2) {
             choices.append({text: qsTr("NvFBC — 8-bit source"), val: StreamingPreferences.PLANK_CAPTURE_NVFBC_8BIT})
             choices.append({text: qsTr("Native X11/XShm — 10-bit (Experimental)"), val: StreamingPreferences.PLANK_CAPTURE_X11_NATIVE10})
         }
-        if (hostPlatform !== 1) {
+        if (hostPlatform !== 1 && hostPlatform !== 3) {
             choices.append({text: qsTr("ScreenCaptureKit — macOS"), val: StreamingPreferences.PLANK_CAPTURE_SCREENCAPTUREKIT})
         }
         var selection = 0

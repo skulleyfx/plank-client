@@ -114,6 +114,7 @@ bool NvComputer::updateManualBookmark(NvAddress address, QString nickname,
         plankAuthentication = false;
         plankHostMetadataVersion = 0;
         plankHostVersion.clear();
+        plankCaptureSources.clear();
         plankTopologyVersion = 0;
         plankFeatureFlags = 0;
         plankTangentVersion = 0;
@@ -249,6 +250,7 @@ NvComputer::NvComputer(QSettings& settings, const PlankClientPolicy& policy)
     this->plankAuthentication = false;
     this->plankHostMetadataVersion = 0;
     this->plankHostVersion.clear();
+    this->plankCaptureSources.clear();
     this->plankTopologyVersion = 0;
     this->plankFeatureFlags = 0;
     this->plankTangentVersion = 0;
@@ -447,6 +449,8 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
             NvHTTP::getXmlString(serverInfo, "PlankHostMetadataVersion").toInt();
     this->plankHostVersion =
             NvHTTP::getXmlString(serverInfo, "PlankHostVersion");
+    this->plankCaptureSources =
+            NvHTTP::getXmlString(serverInfo, "PlankCaptureSources");
     this->plankTopologyVersion =
             NvHTTP::getXmlString(serverInfo, "PlankTopologyVersion").toInt();
     this->plankFeatureFlags =
@@ -710,6 +714,7 @@ bool NvComputer::update(const NvComputer& that, NvAddress expectedAddress)
     ASSIGN_IF_CHANGED(plankAuthentication);
     ASSIGN_IF_CHANGED(plankHostMetadataVersion);
     ASSIGN_IF_CHANGED(plankHostVersion);
+    ASSIGN_IF_CHANGED(plankCaptureSources);
     ASSIGN_IF_CHANGED(plankTopologyVersion);
     ASSIGN_IF_CHANGED(plankFeatureFlags);
     ASSIGN_IF_CHANGED(plankTangentVersion);

@@ -168,6 +168,8 @@ public:
     bool plankAuthentication = false;
     int plankHostMetadataVersion = 0;
     QString plankHostVersion;
+    // serverinfo PlankCaptureSources ("nvfbc,ddup,wgc" on Windows hosts).
+    QString plankCaptureSources;
     QString sessionToken;
     // In-memory only; bind the bearer token to the authenticated Host identity.
     QByteArray sessionIdentityKey;
