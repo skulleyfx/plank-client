@@ -96,15 +96,22 @@ ApplicationWindow {
     // a broker connection fails or is abandoned, the app returns there instead
     // of the PC list, once any message on the PC list has been dismissed.
     property bool brokerReturnPending: false
+    // Started and stopped by hand (a binding on running would be broken by
+    // the first restart()/stop() call).
+    onBrokerReturnPendingChanged: {
+        if (brokerReturnPending) {
+            brokerReturnTimer.restart()
+        }
+    }
 
     Timer {
         id: brokerReturnTimer
         interval: 300
         repeat: true
-        running: window.brokerReturnPending
         onTriggered: {
             if (!window.brokerReturnPending || !BrokerController.configured) {
                 window.brokerReturnPending = false
+                stop()
                 return
             }
             var current = stackView.currentItem
@@ -119,8 +126,25 @@ ApplicationWindow {
                 }
             }
             window.brokerReturnPending = false
+            stop()
             navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
         }
+    }
+
+    // A stream ended with nothing to show: go straight back to Remote access.
+    // Deferred one event-loop turn so the StreamSegue pop is under way first;
+    // navigateTo then pops back to an existing BrokerView or pushes one.
+    function returnToBrokerAfterStream() {
+        if (!BrokerController.configured) {
+            window.brokerReturnPending = false
+            return
+        }
+        Qt.callLater(function() {
+            if (window.brokerReturnPending && qmltypeof(stackView.currentItem, "PcView")) {
+                window.brokerReturnPending = false
+                navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
+            }
+        })
     }
 
     function goBack() {
@@ -151,7 +175,9 @@ ApplicationWindow {
             if (currentItem && qmltypeof(currentItem, "StreamSegue")) {
                 window.brokerReturnPending = true
             }
-            brokerReturnTimer.restart()
+            if (window.brokerReturnPending) {
+                brokerReturnTimer.restart()
+            }
         }
 
         Keys.onEscapePressed: {
@@ -514,6 +540,11 @@ ApplicationWindow {
             // StreamSegue assumes its dialog will be re-created each time we
             // start streaming, so fake it by wiping out the text each time.
             text = ""
+
+            // The stream's error was acknowledged: back to Remote access.
+            if (!quitAfter) {
+                window.returnToBrokerAfterStream()
+            }
         }
     }
 

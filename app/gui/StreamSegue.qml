@@ -132,6 +132,10 @@ Item {
                     streamSegueErrorDialog.open()
                 }
             }
+            else {
+                // Back to Remote access now, not via the polling fallback.
+                window.returnToBrokerAfterStream()
+            }
         }
     }
 
