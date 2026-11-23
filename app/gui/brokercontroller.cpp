@@ -629,6 +629,7 @@ void BrokerController::signOut()
 
 void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
 {
+    ++m_HostListSerial;
     QVariantList list;
     for (const PlankBroker::Host& host : hosts) {
         QString state = host.online ? tr("Online") : tr("Offline");
@@ -649,6 +650,7 @@ void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
         entry.insert(QStringLiteral("reason"), host.reason);
         entry.insert(QStringLiteral("state"), state);
         entry.insert(QStringLiteral("specs"), host.specs);
+        entry.insert(QStringLiteral("plankVersion"), host.plankVersion);
         entry.insert(QStringLiteral("imageSha"), host.imageSha256);
         if (!host.imageSha256.isEmpty()) {
             // A ready picture whose file was pruned or removed is not ready.
@@ -805,6 +807,56 @@ void BrokerController::refreshHosts()
             self->setBusy(false);
             if (failureKind >= 0) {
                 self->handleBearerFailure(static_cast<PlankBrokerError::Kind>(failureKind), retryAfter);
+                return;
+            }
+            self->applyHosts(hosts);
+        }, Qt::QueuedConnection);
+    });
+}
+
+// The same host list fetch without the busy state: the Remote access screen
+// calls this on a timer so status, pictures and versions stay current. A
+// failure is ignored here; the next action the user takes reports it.
+void BrokerController::refreshHostsQuietly()
+{
+    if (m_Busy || m_QuietRefreshing || !signedIn()) {
+        return;
+    }
+
+    m_QuietRefreshing = true;
+    const PlankBrokerClient::Config config = clientConfig();
+    const QString token = m_Token;
+    const quint64 generation = m_Generation;
+    // A list applied by anything else while this one is in flight is newer.
+    const quint64 listSerial = m_HostListSerial;
+    QPointer<BrokerController> self(this);
+    QThreadPool::globalInstance()->start([self, config, token, generation, listSerial]() {
+        int failureKind = -1;
+        int retryAfter = 0;
+        QVector<PlankBroker::Host> hosts;
+        try {
+            hosts = PlankBrokerClient(config).hosts(token, true);
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, listSerial, failureKind, retryAfter, hosts]() {
+            if (!self) {
+                return;
+            }
+            self->m_QuietRefreshing = false;
+            if (self->m_Generation != generation || self->m_Busy) {
+                return;
+            }
+            if (failureKind >= 0) {
+                // An ended sign-in is handled like everywhere else (back to
+                // the sign-in form); network trouble waits for the next try.
+                if (failureKind == PlankBrokerError::SessionExpired) {
+                    self->handleBearerFailure(PlankBrokerError::SessionExpired, retryAfter);
+                }
+                return;
+            }
+            if (self->m_HostListSerial != listSerial) {
                 return;
             }
             self->applyHosts(hosts);

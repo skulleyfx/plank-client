@@ -135,16 +135,17 @@ qint64 parseHttpDate(const QByteArray& value)
 
 PlankBrokerClient::Response PlankBrokerClient::request(const QByteArray& method, const QString& path,
                                                        const QJsonObject* body,
-                                                       const QString& sessionToken) const
+                                                       const QString& sessionToken,
+                                                       const QString& query) const
 {
-    Response response = requestOnce(method, path, body, sessionToken);
+    Response response = requestOnce(method, path, body, sessionToken, query);
     // A bound session answers 401 when the proof time is outside its skew. If
     // the broker's Date shows our clock is off, retry once with the corrected
     // time before this is treated as an ended session.
     if (response.status == 401 && !sessionToken.isEmpty() && m_Config.deviceSigner && response.serverUnix > 0) {
         const qint64 offset = response.serverUnix - response.localUnix;
         if (qAbs(offset - response.offsetUsed) > 1) {
-            response = requestOnce(method, path, body, sessionToken);
+            response = requestOnce(method, path, body, sessionToken, query);
             if (response.status == 401 && qAbs(offset) > DeviceProofSkewSeconds)
                 throw PlankBrokerError(PlankBrokerError::ClockWrong);
         }
@@ -154,7 +155,8 @@ PlankBrokerClient::Response PlankBrokerClient::request(const QByteArray& method,
 
 PlankBrokerClient::Response PlankBrokerClient::requestOnce(const QByteArray& method, const QString& path,
                                                            const QJsonObject* body,
-                                                       const QString& sessionToken) const
+                                                       const QString& sessionToken,
+                                                       const QString& query) const
 {
     checkConfigured();
     const QString authority = QStringLiteral("%1:%2").arg(m_Config.host.trimmed().toLower()).arg(m_Config.port);
@@ -169,6 +171,7 @@ PlankBrokerClient::Response PlankBrokerClient::requestOnce(const QByteArray& met
     url.setHost(m_Config.host);
     url.setPort(m_Config.port);
     url.setPath(path, QUrl::StrictMode);
+    if (!query.isEmpty()) url.setQuery(query, QUrl::StrictMode);
 
     QNetworkRequest request(url);
     QSslConfiguration ssl = QSslConfiguration::defaultConfiguration();
@@ -410,10 +413,11 @@ void PlankBrokerClient::throwForBearerStatus(int status, const QByteArray& body)
     }
 }
 
-QVector<PlankBroker::Host> PlankBrokerClient::hosts(const QString& sessionToken) const
+QVector<PlankBroker::Host> PlankBrokerClient::hosts(const QString& sessionToken, bool background) const
 {
     if (sessionToken.isEmpty()) throw PlankBrokerError(PlankBrokerError::SessionExpired);
-    const Response response = request("GET", QStringLiteral("/v1/hosts"), nullptr, sessionToken);
+    const Response response = request("GET", QStringLiteral("/v1/hosts"), nullptr, sessionToken,
+                                      background ? QStringLiteral("background=1") : QString());
     throwForBearerStatus(response.status, response.body);
     QVector<PlankBroker::Host> hosts;
     if (!PlankBroker::parseHosts(response.body, hosts)) {

@@ -39,8 +39,7 @@ ApplicationWindow {
         // Reopen the page used last: Remote access only on a normal start
         // (never for command-line streams) and only when a broker is set up.
         // The PC list stays underneath, as the lease flow expects.
-        if (initialView === "qrc:/gui/PcView.qml" && startPage === "broker" &&
-                BrokerController.configured) {
+        if (initialView === "qrc:/gui/PcView.qml" && BrokerController.configured) {
             navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
         }
 
@@ -110,10 +109,44 @@ ApplicationWindow {
     // combination: connect to the same lease again (StreamSegue, after the
     // failed session has finished).
     function retryBrokerConnect(hostName) {
+        // The retry streams again; don't return to Remote access in between
+        // (the new StreamSegue sets this again for when it ends).
+        window.brokerReturnPending = false
         var pcView = stackView.find(function(item) { return qmltypeof(item, "PcView") })
         if (pcView !== null) {
             stackView.pop(pcView)
             pcView.connectBrokerHost(hostName)
+        }
+    }
+
+    // Remote access is home whenever a broker is set up: after a stream ends,
+    // a broker connection fails or is abandoned, the app returns there instead
+    // of the PC list, once any message on the PC list has been dismissed.
+    property bool brokerReturnPending: false
+
+    Timer {
+        id: brokerReturnTimer
+        interval: 300
+        repeat: true
+        running: window.brokerReturnPending
+        onTriggered: {
+            if (!window.brokerReturnPending || !BrokerController.configured) {
+                window.brokerReturnPending = false
+                return
+            }
+            var current = stackView.currentItem
+            if (!current || !qmltypeof(current, "PcView") || stackView.busy) {
+                return
+            }
+            // Wait while a dialog (sign-in, connecting, an error) is open.
+            var overlayChildren = window.overlay.children
+            for (var i = 0; i < overlayChildren.length; i++) {
+                if (overlayChildren[i].visible) {
+                    return
+                }
+            }
+            window.brokerReturnPending = false
+            navigateTo("qrc:/gui/BrokerView.qml", "BrokerView")
         }
     }
 
@@ -128,6 +161,11 @@ ApplicationWindow {
             if (currentItem) {
                 currentItem.forceActiveFocus()
             }
+            // A stream started: when it ends, come back to Remote access.
+            if (currentItem && qmltypeof(currentItem, "StreamSegue")) {
+                window.brokerReturnPending = true
+            }
+            brokerReturnTimer.restart()
         }
 
         Keys.onEscapePressed: {
@@ -397,6 +435,7 @@ ApplicationWindow {
             // normal workstation sign-in, as if its row had been clicked.
             var problem = ComputerManager.addBrokerHost(hostId, endpoint, port, hostName, hostCertSha256)
             if (problem !== "") {
+                window.brokerReturnPending = true
                 if (qmltypeof(stackView.currentItem, "BrokerView")) {
                     goBack()
                 }
@@ -411,6 +450,7 @@ ApplicationWindow {
             var pcView = stackView.find(function(item) { return qmltypeof(item, "PcView") })
             if (streaming === null && pcView !== null) {
                 stackView.pop(pcView)
+                window.brokerReturnPending = true
                 pcView.connectBrokerHost(hostName)
             } else {
                 if (qmltypeof(stackView.currentItem, "BrokerView")) {

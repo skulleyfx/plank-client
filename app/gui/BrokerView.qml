@@ -20,6 +20,21 @@ Item {
     property int tileSize: defaultTileSize
     property string currentFolderId: ""
     // What the grid shows: the top-level tiles, or the members of the open folder
+    // Keeps online / in-use status, pictures and versions current while this
+    // screen is showing; also refreshes straight away on coming back to it.
+    Timer {
+        interval: 30000
+        repeat: true
+        triggeredOnStart: true
+        // Only while PLANK is the active app. The broker treats these as
+        // background requests: they keep neither the sign-in nor a lease alive.
+        running: brokerView.visible && BrokerController.signedIn &&
+                 brokerView.StackView.status === StackView.Active &&
+                 Qt.application.state === Qt.ApplicationActive
+        // (not mid-drag: a new list rebuilds the tiles under the pointer)
+        onTriggered: if (!brokerView.dragActive) BrokerController.refreshHostsQuietly()
+    }
+
     property var viewItems: []
 
     // Tile being dragged (the ghost follows the mouse in this item's space)
@@ -833,8 +848,9 @@ Item {
             // height (labels are about 45 characters, ~300 px on one line).
             readonly property int specsLines: cellWidth < 200 ? 3 : (cellWidth < 300 ? 2 : 1)
             // picture is square and fills the tile width; below it the name,
-            // the specs (1-3 lines of 18 px), the "in use" line and the status
-            cellHeight: cellWidth + 106 + specsLines * 18
+            // the specs (1-3 lines of 18 px), the "in use" line, the status and
+            // the version line (18 px)
+            cellHeight: cellWidth + 124 + specsLines * 18
 
             model: BrokerController.signedIn ? brokerView.viewItems : []
 
@@ -1053,6 +1069,17 @@ Item {
                                 color: brand.mutedText
                                 elide: Label.ElideRight
                             }
+                        }
+                        // Installed PLANK version (from the broker), its own line under
+                        // the status; fixed height so tiles stay aligned
+                        BrandLabel {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 18
+                            text: (!tile.isFolder && tile.hostData && tile.hostData.online &&
+                                   tile.hostData.plankVersion) ? String(tile.hostData.plankVersion) : "\u00A0"
+                            color: brand.mutedText
+                            font.pointSize: 9
+                            elide: Label.ElideRight
                         }
                     }
 
