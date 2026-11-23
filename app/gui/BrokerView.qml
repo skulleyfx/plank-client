@@ -845,8 +845,9 @@ Item {
             // height (labels are about 45 characters, ~300 px on one line).
             readonly property int specsLines: cellWidth < 200 ? 3 : (cellWidth < 300 ? 2 : 1)
             // picture is square and fills the tile width; below it the name,
-            // the specs (1-3 lines of 18 px), the "in use" line and the status
-            cellHeight: cellWidth + 106 + specsLines * 18
+            // the specs (1-3 lines of 18 px), the "in use" line, the status and
+            // the version line (18 px)
+            cellHeight: cellWidth + 124 + specsLines * 18
 
             model: BrokerController.signedIn ? brokerView.viewItems : []
 
@@ -1065,17 +1066,17 @@ Item {
                                 color: brand.mutedText
                                 elide: Label.ElideRight
                             }
-                            // Installed PLANK version on the workstation (from the broker).
-                            BrandLabel {
-                                visible: !tile.isFolder && tile.hostData && tile.hostData.online &&
-                                         !!tile.hostData.plankVersion
-                                text: visible ? "PLANK " + tile.hostData.plankVersion : ""
-                                color: brand.mutedText
-                                font.pointSize: 9
-                                // Never squeeze the status text out on small tiles.
-                                Layout.maximumWidth: tile.width * 0.45
-                                elide: Label.ElideRight
-                            }
+                        }
+                        // Installed PLANK version (from the broker), its own line under
+                        // the status; fixed height so tiles stay aligned
+                        BrandLabel {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 18
+                            text: (!tile.isFolder && tile.hostData && tile.hostData.online &&
+                                   tile.hostData.plankVersion) ? String(tile.hostData.plankVersion) : "\u00A0"
+                            color: brand.mutedText
+                            font.pointSize: 9
+                            elide: Label.ElideRight
                         }
                     }
 
