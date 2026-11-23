@@ -629,6 +629,7 @@ void BrokerController::signOut()
 
 void BrokerController::applyHosts(const QVector<PlankBroker::Host>& hosts)
 {
+    ++m_HostListSerial;
     QVariantList list;
     for (const PlankBroker::Host& host : hosts) {
         QString state = host.online ? tr("Online") : tr("Offline");
@@ -826,21 +827,36 @@ void BrokerController::refreshHostsQuietly()
     const PlankBrokerClient::Config config = clientConfig();
     const QString token = m_Token;
     const quint64 generation = m_Generation;
+    // A list applied by anything else while this one is in flight is newer.
+    const quint64 listSerial = m_HostListSerial;
     QPointer<BrokerController> self(this);
-    QThreadPool::globalInstance()->start([self, config, token, generation]() {
-        bool ok = false;
+    QThreadPool::globalInstance()->start([self, config, token, generation, listSerial]() {
+        int failureKind = -1;
+        int retryAfter = 0;
         QVector<PlankBroker::Host> hosts;
         try {
-            hosts = PlankBrokerClient(config).hosts(token);
-            ok = true;
-        } catch (const PlankBrokerError&) {
+            hosts = PlankBrokerClient(config).hosts(token, true);
+        } catch (const PlankBrokerError& error) {
+            failureKind = error.kind();
+            retryAfter = error.retryAfter();
         }
-        QMetaObject::invokeMethod(qApp, [self, generation, ok, hosts]() {
+        QMetaObject::invokeMethod(qApp, [self, generation, listSerial, failureKind, retryAfter, hosts]() {
             if (!self) {
                 return;
             }
             self->m_QuietRefreshing = false;
-            if (self->m_Generation != generation || !ok || self->m_Busy) {
+            if (self->m_Generation != generation || self->m_Busy) {
+                return;
+            }
+            if (failureKind >= 0) {
+                // An ended sign-in is handled like everywhere else (back to
+                // the sign-in form); network trouble waits for the next try.
+                if (failureKind == PlankBrokerError::SessionExpired) {
+                    self->handleBearerFailure(PlankBrokerError::SessionExpired, retryAfter);
+                }
+                return;
+            }
+            if (self->m_HostListSerial != listSerial) {
                 return;
             }
             self->applyHosts(hosts);

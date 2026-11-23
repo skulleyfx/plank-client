@@ -103,7 +103,10 @@ public:
     PlankBroker::AuthReply signIn(const QString& username, QString password) const;
 
     // Bearer calls.
-    QVector<PlankBroker::Host> hosts(const QString& sessionToken) const;
+    // background: a timed refresh; the broker then renews neither the
+    // sign-in's idle clock nor any lease (needs a broker that knows it;
+    // older brokers ignore the query).
+    QVector<PlankBroker::Host> hosts(const QString& sessionToken, bool background = false) const;
     // Leased endpoint for a host. Throws AdmissionToken when the broker
     // issued a host admission token (PLANK hosts use admission "none").
     PlankBroker::Lease connect(const QString& sessionToken, const QString& hostId) const;
@@ -128,10 +131,13 @@ public:
 
 private:
     // One attempt; request() adds the clock-skew correction for bound sessions.
+    // query: optional URL query (not covered by the device proof, which signs the path).
     Response requestOnce(const QByteArray& method, const QString& path,
-                         const QJsonObject* body, const QString& sessionToken) const;
+                         const QJsonObject* body, const QString& sessionToken,
+                         const QString& query = QString()) const;
     Response request(const QByteArray& method, const QString& path,
-                     const QJsonObject* body, const QString& sessionToken) const;
+                     const QJsonObject* body, const QString& sessionToken,
+                     const QString& query = QString()) const;
     static void throwForBearerStatus(int status, const QByteArray& body);
     PlankBroker::AuthReply sendAuth(const QString& path, const QJsonObject& body) const;
 

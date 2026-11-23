@@ -26,8 +26,11 @@ Item {
         interval: 30000
         repeat: true
         triggeredOnStart: true
+        // Only while PLANK is the active app. The broker treats these as
+        // background requests: they keep neither the sign-in nor a lease alive.
         running: brokerView.visible && BrokerController.signedIn &&
-                 brokerView.StackView.status === StackView.Active
+                 brokerView.StackView.status === StackView.Active &&
+                 Qt.application.state === Qt.ApplicationActive
         // (not mid-drag: a new list rebuilds the tiles under the pointer)
         onTriggered: if (!brokerView.dragActive) BrokerController.refreshHostsQuietly()
     }
@@ -1069,6 +1072,9 @@ Item {
                                 text: visible ? "PLANK " + tile.hostData.plankVersion : ""
                                 color: brand.mutedText
                                 font.pointSize: 9
+                                // Never squeeze the status text out on small tiles.
+                                Layout.maximumWidth: tile.width * 0.45
+                                elide: Label.ElideRight
                             }
                         }
                     }

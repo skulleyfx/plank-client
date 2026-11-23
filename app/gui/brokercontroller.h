@@ -194,6 +194,7 @@ private:
     QSet<QString> m_ImageFailed;
     bool m_ImageFetching = false;
     bool m_QuietRefreshing = false;
+    quint64 m_HostListSerial = 0;
 
     QString m_LeaseHostId;
     QString m_LeaseHostName;
