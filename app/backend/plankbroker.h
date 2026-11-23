@@ -457,6 +457,9 @@ struct Host {
     QString imageSha256;
     // Optional hardware label from the broker ("specs"); empty when none.
     QString specs;
+    // Installed PLANK Host version from the broker ("plank_version"); empty
+    // when the broker does not know it.
+    QString plankVersion;
 };
 
 inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
@@ -507,6 +510,12 @@ inline bool parseHosts(const QByteArray& body, QVector<Host>& hosts)
         if (specs.isString()) {
             const QString label = specs.toString().trimmed();
             if (isDisplayText(label, 200)) host.specs = label;
+        }
+        // The version is cosmetic too: anything but a short clean string is ignored.
+        const QJsonValue plankVersion = entry.value(QStringLiteral("plank_version"));
+        if (plankVersion.isString()) {
+            const QString version = plankVersion.toString().trimmed();
+            if (!version.isEmpty() && isDisplayText(version, 32)) host.plankVersion = version;
         }
         // An invalid image hash is ignored; it never fails the host list.
         const QJsonValue imageSha = entry.value(QStringLiteral("image_sha256"));

@@ -106,6 +106,7 @@ public:
     Q_INVOKABLE void signIn(QString username, QString password);
     Q_INVOKABLE void signOut();
     Q_INVOKABLE void refreshHosts();
+    Q_INVOKABLE void refreshHostsQuietly();
     // Asks the broker for a lease; on success leaseGranted() carries the
     // endpoint to bookmark and sign in to with the normal PLANK flow.
     Q_INVOKABLE void connectHost(QString hostId);
@@ -192,6 +193,7 @@ private:
     QVector<QPair<QString, QString>> m_ImageQueue;
     QSet<QString> m_ImageFailed;
     bool m_ImageFetching = false;
+    bool m_QuietRefreshing = false;
 
     QString m_LeaseHostId;
     QString m_LeaseHostName;
