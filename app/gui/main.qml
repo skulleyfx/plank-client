@@ -175,6 +175,10 @@ ApplicationWindow {
             if (currentItem && qmltypeof(currentItem, "StreamSegue")) {
                 window.brokerReturnPending = true
             }
+            // Already back on Remote access (any route): nothing left to return to.
+            else if (currentItem && qmltypeof(currentItem, "BrokerView")) {
+                window.brokerReturnPending = false
+            }
             if (window.brokerReturnPending) {
                 brokerReturnTimer.restart()
             }
