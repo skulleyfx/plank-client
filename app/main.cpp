@@ -484,6 +484,12 @@ int main(int argc, char *argv[])
     // SDL keeps every category but application and gpu at ERROR, so the pen
     // and tablet lines (input category, at most one per second while a pen is
     // in use) never reached the log. A pen that misbehaves needs them.
+    // SDL_Init re-reads its logging hint and resets the priorities, which
+    // undid a plain SDL_SetLogPriority here (.72): set the hint itself so it
+    // survives initialisation. A user's own SDL_LOGGING still wins.
+    if (!qEnvironmentVariableIsSet("SDL_LOGGING")) {
+        SDL_SetHint(SDL_HINT_LOGGING, "app=info,input=info,gpu=info,assert=warn,*=error");
+    }
     SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_INFO);
     qInstallMessageHandler(qtLogToDiskHandler);
 #ifdef HAVE_FFMPEG

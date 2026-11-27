@@ -585,17 +585,31 @@ void SdlInputHandler::removePenPositionHook()
 
 void SdlInputHandler::attachPenPressureSource(SDL_Window* window)
 {
+    const SDL_PropertiesID properties = SDL_GetWindowProperties(window);
+    HWND hwnd = properties != 0 ?
+                reinterpret_cast<HWND>(SDL_GetPointerProperty(
+                    properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) :
+                nullptr;
+    if (hwnd != nullptr) {
+        // No Windows pen gestures over the stream: press-and-hold (the
+        // right-click circle), tap and barrel-button ripples and flicks
+        // belong to the host. Windows reads this property from the window
+        // the pen is over (Tablet PC "MicrosoftTabletPenServiceProperty").
+        constexpr DWORD disablePressAndHold = 0x00000001;
+        constexpr DWORD disablePenTapFeedback = 0x00000008;
+        constexpr DWORD disablePenBarrelFeedback = 0x00000010;
+        constexpr DWORD disableFlicks = 0x00010000;
+        SetPropW(hwnd, L"MicrosoftTabletPenServiceProperty",
+                 reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(
+                     disablePressAndHold | disablePenTapFeedback |
+                     disablePenBarrelFeedback | disableFlicks)));
+    }
     // PLANK_WINTAB=0 leaves the pen to Windows Ink alone.
     if (qEnvironmentVariableIsSet("PLANK_WINTAB") &&
             qEnvironmentVariableIntValue("PLANK_WINTAB") == 0) {
         return;
     }
     Wintab::s_Handler = this;
-    const SDL_PropertiesID properties = SDL_GetWindowProperties(window);
-    HWND hwnd = properties != 0 ?
-                reinterpret_cast<HWND>(SDL_GetPointerProperty(
-                    properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) :
-                nullptr;
     Wintab::open(hwnd);
 }
 
