@@ -481,6 +481,10 @@ int main(int argc, char *argv[])
     s_LoggerThread.setMaxThreadCount(1);
     // Register our logger with all libraries
     SDL_SetLogOutputFunction(sdlLogToDiskHandler, nullptr);
+    // SDL keeps every category but application and gpu at ERROR, so the pen
+    // and tablet lines (input category, at most one per second while a pen is
+    // in use) never reached the log. A pen that misbehaves needs them.
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_INFO);
     qInstallMessageHandler(qtLogToDiskHandler);
 #ifdef HAVE_FFMPEG
     av_log_set_callback(ffmpegLogToDiskHandler);
