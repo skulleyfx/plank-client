@@ -138,6 +138,21 @@ static void disablePlankPenFeedback(SDL_Window* window)
         FEEDBACK_TOUCH_RIGHTTAP,
         FEEDBACK_GESTURE_PRESSANDTAP,
     };
+    // The Wacom driver's Ink path still goes through the Tablet PC pen
+    // service, which ignores the settings below and draws its own tap and
+    // press-and-hold circles (seen with Windows'
+    // "Show visual effects" already off). That service reads this window
+    // property instead.
+    constexpr ULONG_PTR tabletDisablePressAndHold = 0x00000001;
+    constexpr ULONG_PTR tabletDisablePenTapFeedback = 0x00000008;
+    constexpr ULONG_PTR tabletDisablePenBarrelFeedback = 0x00000010;
+    constexpr ULONG_PTR tabletDisableFlicks = 0x00010000;
+    SetPropW(hwnd, L"MicrosoftTabletPenServiceProperty",
+             reinterpret_cast<HANDLE>(tabletDisablePressAndHold |
+                                      tabletDisablePenTapFeedback |
+                                      tabletDisablePenBarrelFeedback |
+                                      tabletDisableFlicks));
+
     BOOL enabled = FALSE;
     for (FEEDBACK_TYPE feedbackType : feedbackTypes) {
         if (!SetWindowFeedbackSetting(hwnd, feedbackType, 0,
