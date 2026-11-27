@@ -22,6 +22,7 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs,
@@ -913,6 +914,7 @@ void SdlInputHandler::activateCompositorCursor()
     }
 
     m_TabletCursorActive = false;
+    m_PenCursorLocal = false;
     for (auto& output : m_WaylandTabletCursorOutputs) {
         output.cursor->setVisible(false);
         output.cursor->dispatchPending();
@@ -959,15 +961,19 @@ void SdlInputHandler::activateWin32PenCursor()
     // already right, and it has no network round trip: the host's pointer
     // lagged behind the pen, kept the last mouse shape, and on Windows did
     // not follow a pen over pointer-aware windows such as the taskbar.
-    if ((LiGetHostFeatureFlags() & LI_FF_RAW_HID_TABLET) == 0) {
-        return;
-    }
+    //
+    // Windows on the user's PC still swaps its own cursor for a small dot
+    // while a pen hovers (or shows none at all with "Show cursor" off), so
+    // for those hosts the client draws the host's cursor shape itself, at
+    // the pen's local position.
+    m_PenCursorLocal = (LiGetHostFeatureFlags() & LI_FF_RAW_HID_TABLET) == 0;
     m_TabletCursorActive = true;
     m_TabletCursorActivationSequence = m_AppliedRemoteCursorPositionSequence;
     SDL_HideCursor();
     updateWin32ViewerCursor(true);
-    SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
-                "Switched to host-authoritative pen cursor position");
+    SDL_LogInfo(SDL_LOG_CATEGORY_INPUT, m_PenCursorLocal ?
+                    "Switched to the client-drawn pen cursor" :
+                    "Switched to host-authoritative pen cursor position");
 #endif
 }
 
@@ -1170,6 +1176,12 @@ void SdlInputHandler::updateTabletCursorVisibility()
 
 bool SdlInputHandler::hostCursorSurfaceVisible()
 {
+    if (!m_ViewOnly && m_PenCursorLocal) {
+        // The pen always has a cursor, whether or not the host's pointer is
+        // shown: Windows hides its pointer while a pen is in use.
+        return m_TabletCursorActive && isCaptureActive() &&
+                m_AppliedRemoteCursorValid && m_LastPenWindow != nullptr;
+    }
     if (!m_RemoteCursorVisible) {
         return false;
     }
@@ -1198,6 +1210,15 @@ void SdlInputHandler::updateWin32ViewerCursor(bool imageChanged)
     if (!m_Win32ViewerCursor) {
         m_Win32ViewerCursor = PlankWin32Cursor::create(
                     [this](SDL_Window*& window, int& x, int& y) {
+                        if (!m_ViewOnly && m_PenCursorLocal) {
+                            if (!hostCursorSurfaceVisible()) {
+                                return false;
+                            }
+                            window = m_LastPenWindow;
+                            x = static_cast<int>(std::lround(m_LastPenX));
+                            y = static_cast<int>(std::lround(m_LastPenY));
+                            return true;
+                        }
                         return hostCursorSurfaceVisible() &&
                                 mapRemoteCursorPositionToWindow(
                                     m_AppliedRemoteCursorPosition,

@@ -179,6 +179,9 @@ private:
     bool m_CompositorCursorRequestedVisible;
     bool m_TabletCursorActive;
     Uint64 m_LastPenEventTicks = 0;
+    // The pen's cursor is drawn by the client at the pen's own position
+    // (Windows and Mac hosts), not at the position the host reports.
+    bool m_PenCursorLocal = false;
     bool m_ViewOnly = false;
     // Set once a session has been view-only; pen capture stays off.
     bool m_ViewerSession = false;

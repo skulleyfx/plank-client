@@ -1109,11 +1109,17 @@ bool SdlInputHandler::sendPenEvent(unsigned char eventType, SDL_Window* window,
         m_LastPenWindow = nullptr;
     }
 
-    return LiSendPenEvent(eventType, toolType, m_PenButtons,
+    const bool sent = LiSendPenEvent(eventType, toolType, m_PenButtons,
                           std::clamp(normalizedX, 0.0f, 1.0f),
                           std::clamp(normalizedY, 0.0f, 1.0f),
                           std::clamp(pressureOrDistance, 0.0f, 1.0f),
                           0.0f, 0.0f, m_PenRotation, m_PenTilt) == 0;
+    if (m_PenCursorLocal) {
+        // The client-drawn pen cursor follows the pen itself (after the
+        // send, so moving it never delays the stroke).
+        updateWin32ViewerCursor(false);
+    }
+    return sent;
 }
 
 void SdlInputHandler::liftPenAtLastPosition()
