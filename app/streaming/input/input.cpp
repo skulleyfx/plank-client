@@ -465,6 +465,21 @@ void SdlInputHandler::applyPendingRemoteCursor()
         m_RemoteCursorUpdatePending.store(false);
     }
 
+#ifdef Q_OS_WIN32
+    // Windows hides its mouse pointer while a pen is in use, and a Windows
+    // host passes that on, so the user's cursor vanished while drawing.
+    // For a Windows host the pen's cursor is the local one (see
+    // activateWin32PenCursor()), so it keeps the last shape the host showed
+    // while the pen is active; the next visible shape replaces it as usual.
+    if (!m_ViewOnly && m_AppliedRemoteCursorValid &&
+            (cursor.flags & PLANK_CURSOR_FLAG_VISIBLE) == 0 &&
+            (LiGetHostFeatureFlags() & LI_FF_RAW_HID_TABLET) == 0 &&
+            m_LastPenEventTicks != 0 &&
+            SDL_GetTicks() - m_LastPenEventTicks < 1000) {
+        return;
+    }
+#endif
+
     const bool firstCursor = !m_AppliedRemoteCursorValid;
     // A viewer's local pointer is not the host's pointer, so it keeps the
     // system shape; the host's shape is only drawn at the host's position.
