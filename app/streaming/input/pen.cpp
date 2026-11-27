@@ -87,13 +87,16 @@ using FIX32 = DWORD;
 constexpr UINT WTI_DEFSYSCTX = 4;
 constexpr UINT WTI_DEVICES = 100;
 constexpr UINT DVC_NPRESSURE = 15;
+constexpr UINT DVC_ORIENTATION = 17;
 constexpr UINT CXO_MESSAGES = 0x0004;
 constexpr WTPKT PK_STATUS = 0x0002;
 constexpr WTPKT PK_TIME = 0x0004;
 constexpr WTPKT PK_CURSOR = 0x0020;
 constexpr WTPKT PK_BUTTONS = 0x0040;
 constexpr WTPKT PK_NORMAL_PRESSURE = 0x0400;
+constexpr WTPKT PK_ORIENTATION = 0x1000;
 constexpr UINT TPS_PROXIMITY = 0x0001;
+constexpr UINT TPS_INVERT = 0x0010;
 constexpr UINT WT_DEFBASE = 0x7FF0;
 constexpr UINT WT_PACKET = WT_DEFBASE + 0;
 constexpr UINT WT_PROXIMITY = WT_DEFBASE + 5;
@@ -142,13 +145,22 @@ struct LOGCONTEXTW {
     FIX32 lcSysSensY;
 };
 
-// Field order follows the PK_ bits, lowest first.
+struct ORIENTATION {
+    int orAzimuth;
+    int orAltitude;
+    int orTwist;
+};
+
+// Field order follows the PK_ bits, lowest first. pkOrientation is only
+// filled when the tablet has tilt (PK_ORIENTATION requested); it is last, so
+// a shorter packet leaves the fields before it where they are.
 struct PACKET {
     UINT pkStatus;
     DWORD pkTime;
     UINT pkCursor;
     DWORD pkButtons;
     UINT pkNormalPressure;
+    ORIENTATION pkOrientation;
 };
 
 using WTInfoWFn = UINT (WINAPI*)(UINT, UINT, LPVOID);
@@ -169,6 +181,11 @@ HCTX s_Context = nullptr;
 HWND s_ContextWindow = nullptr;
 float s_PressureMin = 0.0f;
 float s_PressureRange = 0.0f;
+// Tilt axes (azimuth, altitude), when the tablet has them.
+bool s_HasOrientation = false;
+float s_AzimuthRange = 3600.0f;
+int s_AzimuthMin = 0;
+float s_AltitudeMax = 900.0f;
 
 // Everything below is written and read on the event thread only.
 
@@ -177,6 +194,14 @@ float s_PressureRange = 0.0f;
 // WinTab's fine steps and Ink's coarse ones part way through.
 float s_Pressure = 0.0f;
 bool s_PressureValid = false;
+// Tilt and eraser from the same packet, valid while s_PressureValid is.
+// Windows Ink's tilt and eraser do not reach SDL reliably for a Wacom pen
+// (an Intuos Pro: none of either over PLANK while the tablet reports
+// both to the browser), so WinTab gives them alongside pressure.
+unsigned char s_Tilt = 0;
+unsigned short s_Rotation = 0;
+bool s_TiltValid = false;
+bool s_Eraser = false;
 
 // Who drives the pen. Ink pen messages seen within InkQuietMs mean Ink does;
 // WinTab drives only once it has delivered packets for DriveAfterMs with Ink
@@ -258,11 +283,30 @@ void open(HWND hwnd)
     // moving the cursor.
     wcsncpy_s(context.lcName, L"PLANK pen", _TRUNCATE);
     context.lcOptions |= CXO_MESSAGES;
-    context.lcPktData = PK_STATUS | PK_TIME | PK_CURSOR | PK_BUTTONS | PK_NORMAL_PRESSURE;
+    AXIS orientation[3] = {};
+    s_HasOrientation = s_Info(WTI_DEVICES, DVC_ORIENTATION, orientation) != 0 &&
+                       orientation[0].axMax > orientation[0].axMin &&
+                       orientation[1].axMax > 0;
+    if (s_HasOrientation) {
+        s_AzimuthRange = static_cast<float>(orientation[0].axMax - orientation[0].axMin + 1);
+        s_AzimuthMin = orientation[0].axMin;
+        s_AltitudeMax = static_cast<float>(orientation[1].axMax);
+    }
+    context.lcPktData = PK_STATUS | PK_TIME | PK_CURSOR | PK_BUTTONS | PK_NORMAL_PRESSURE |
+                        (s_HasOrientation ? PK_ORIENTATION : 0);
     context.lcPktMode = 0;
-    context.lcMoveMask |= PK_BUTTONS | PK_NORMAL_PRESSURE;
+    context.lcMoveMask |= PK_BUTTONS | PK_NORMAL_PRESSURE |
+                          (s_HasOrientation ? PK_ORIENTATION : 0);
     context.lcMsgBase = WT_DEFBASE;
     s_Context = s_Open(hwnd, &context, TRUE);
+    if (s_Context == nullptr && s_HasOrientation) {
+        // A driver that will not report tilt on a system context still
+        // gives pressure.
+        s_HasOrientation = false;
+        context.lcPktData &= ~PK_ORIENTATION;
+        context.lcMoveMask &= ~PK_ORIENTATION;
+        s_Context = s_Open(hwnd, &context, TRUE);
+    }
     if (s_Context == nullptr) {
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT,
                     "PLANK pen: unable to open a WinTab context; the pen comes from Windows Ink");
@@ -278,8 +322,9 @@ void open(HWND hwnd)
     s_PressureRange = static_cast<float>(pressure.axMax - pressure.axMin);
     s_LoggedFirstPacket = false;
     SDL_LogInfo(SDL_LOG_CATEGORY_INPUT,
-                "PLANK pen: Wacom WinTab system context open (%ld pressure levels)",
-                pressure.axMax - pressure.axMin + 1);
+                "PLANK pen: Wacom WinTab system context open (%ld pressure levels, %s)",
+                pressure.axMax - pressure.axMin + 1,
+                s_HasOrientation ? "tilt" : "no tilt");
 }
 
 void stopDriving()
@@ -310,6 +355,31 @@ void handlePacket(const PACKET& packet)
                         s_PressureRange,
                     0.0f, 1.0f);
         s_PressureValid = true;
+        // The driver's own flag for the eraser end. (The cursor-number rule
+        // below is Wacom's and is only trusted while WinTab drives.)
+        s_Eraser = (packet.pkStatus & TPS_INVERT) != 0;
+        s_TiltValid = false;
+        // Altitude 0 is a pen lying flat, which nobody does: it is a
+        // driver that granted no orientation (the field stays zero).
+        if (s_HasOrientation && packet.pkOrientation.orAltitude != 0) {
+            // Altitude is the angle up from the tablet surface (negative
+            // with the eraser end down), azimuth the direction the pen leans,
+            // clockwise from the top of the tablet. Converted to the two
+            // tilt angles Windows Ink reports (as Qt does), then through the
+            // same encoding as the Ink path.
+            const double pi = std::acos(-1.0);
+            const double altitude = std::clamp(
+                        std::abs(static_cast<double>(packet.pkOrientation.orAltitude)) * 90.0 /
+                            s_AltitudeMax,
+                        1.0, 90.0) * pi / 180.0;
+            const double azimuth = static_cast<double>(packet.pkOrientation.orAzimuth - s_AzimuthMin) * 2.0 * pi /
+                                   s_AzimuthRange;
+            const double tanAltitude = std::tan(altitude);
+            const double tiltX = std::atan(std::sin(azimuth) / tanAltitude) * 180.0 / pi;
+            const double tiltY = -std::atan(std::cos(azimuth) / tanAltitude) * 180.0 / pi;
+            PlankPen::encodeTilt(tiltX, tiltY, s_Rotation, s_Tilt);
+            s_TiltValid = true;
+        }
     }
 
     // WinTab may drive only while Ink is silent *and* the pen is over a
@@ -349,7 +419,7 @@ void handlePacket(const PACKET& packet)
     }
 
     // Wacom numbers cursors in threes per tablet: puck, pen tip, eraser.
-    const bool eraser = packet.pkCursor % 3 == 2;
+    const bool eraser = s_Eraser || packet.pkCursor % 3 == 2;
     s_Handler->handleWintabPen(false, s_WaitForLift ? 0.0f : s_Pressure,
                                static_cast<unsigned>(packet.pkButtons), eraser);
 }
@@ -425,6 +495,21 @@ float freshPressure()
         return -1.0f;
     }
     return s_Pressure;
+}
+
+// The pen's tilt and which end is down, from the latest WinTab packet.
+// Leaves tilt alone when the tablet has none; false when WinTab has nothing.
+bool freshOrientation(unsigned char& tilt, unsigned short& rotation, bool& eraser)
+{
+    if (s_Context == nullptr || !s_PressureValid) {
+        return false;
+    }
+    eraser = s_Eraser;
+    if (s_TiltValid) {
+        tilt = s_Tilt;
+        rotation = s_Rotation;
+    }
+    return true;
 }
 } // namespace Wintab
 
@@ -940,6 +1025,12 @@ bool SdlInputHandler::sendPenEvent(unsigned char eventType, SDL_Window* window,
     // stroke were lost. Ink still gives the position.
     if (m_PenWintabPressure >= 0.0f) {
         tipDown = m_PenWintabPressure > 0.0f;
+    }
+    // Tilt and the eraser end from WinTab too, whoever drives: Ink's never
+    // reached the host for a Wacom pen.
+    if (eventType != LI_TOUCH_EVENT_HOVER_LEAVE &&
+            eventType != LI_TOUCH_EVENT_CANCEL_ALL) {
+        Wintab::freshOrientation(m_PenTilt, m_PenRotation, m_PenEraser);
     }
 #endif
     // The event follows from what the host was last told, so it can never
