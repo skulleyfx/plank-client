@@ -163,14 +163,20 @@ bool propertiesOk(SecKeyRef key)
             !CFNumberGetValue(static_cast<CFNumberRef>(bits), kCFNumberIntType, &size) || size != 256))
         return false;
     bool value = false;
-    // The login (file) keychain reports every key it stores as extractable,
-    // even one made with kSecAttrIsExtractable false (seen on macOS 27:
-    // extractable = 1): it keeps the key wrapped and marks it sensitive, so it
-    // can only leave the keychain encrypted. Extractable is therefore only a
-    // failure when the keychain also says the key is not sensitive.
+    // Seen in testing (macOS 27, login keychain): a key made with
+    // kSecAttrIsExtractable false is reported back as extractable = 1, so a
+    // reported extractable flag alone cannot reject the key (it rejected every
+    // key and every sign-in was unbound). It fails only when the keychain also
+    // reports the key as not sensitive (exportable in the clear).
     if (flag(attributes.get(), kSecAttrIsExtractable, value) && value) {
         bool sensitive = true;
-        if (flag(attributes.get(), kSecAttrIsSensitive, sensitive) && !sensitive) {
+        if (!flag(attributes.get(), kSecAttrIsSensitive, sensitive)) {
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                qInfo() << "Remote access: keychain reports the device key as extractable, sensitivity not reported";
+            }
+        } else if (!sensitive) {
             qWarning() << "Remote access: device key is extractable and not sensitive";
             return false;
         }
@@ -346,6 +352,7 @@ QString DeviceKey::publicKey() const
         qWarning() << "Remote access: no device key generation left; signing in unbound";
         return {};
     }
+    QByteArray createdSpki;
     {
         CfRef<SecKeyRef> created;
         const OSStatus status = createKey(m_Authority, generation, created);
@@ -353,6 +360,7 @@ QString DeviceKey::publicKey() const
             qWarning() << "Remote access: device key not created in the login keychain, status" << status;
             return {};
         }
+        createdSpki = publicSpki(created.get());
     }
     // Checked as sign() will find it: by listing, so a key the listing cannot
     // see (or see uniquely) is never bound to a session.
@@ -364,6 +372,12 @@ QString DeviceKey::publicKey() const
     QByteArray spki;
     if (key != nullptr && propertiesOk(key->key) && !signDer(key->key, probeMessage(), status).isEmpty())
         spki = publicSpki(key->key);
+    // The key the listing finds must be the one just made, not another key
+    // with the same label and tag.
+    if (!spki.isEmpty() && spki != createdSpki) {
+        qWarning() << "Remote access: listed device key is not the one just created";
+        spki.clear();
+    }
     if (spki.isEmpty()) {
         qWarning() << "Remote access: new device key generation" << generation
                    << "failed its check (keychain status" << status << "); removing it";
