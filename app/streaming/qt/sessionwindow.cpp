@@ -579,7 +579,10 @@ void QtSessionWindow::tabletEvent(QTabletEvent* event)
         (m_RemotePenDown || !localPointer(event->position())) &&
         mapPointer(event->position(), position, m_RemotePenDown);
     if (forwarded) {
-        m_RemotePenDown = event->buttons().testFlag(Qt::LeftButton);
+        // The tip or a side button: a side button can be a held left click
+        // on the Host (Settings > Pen side buttons), so it owns its release too.
+        m_RemotePenDown = (event->buttons() &
+            (Qt::LeftButton | Qt::RightButton | Qt::MiddleButton)) != Qt::NoButton;
         emit remotePen(position, float(event->pressure()), float(event->rotation()),
             event->xTilt(), event->yTilt(), event->pointerType() == QPointingDevice::PointerType::Eraser,
             int(event->buttons()));
