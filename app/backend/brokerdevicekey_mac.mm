@@ -163,23 +163,9 @@ bool propertiesOk(SecKeyRef key)
             !CFNumberGetValue(static_cast<CFNumberRef>(bits), kCFNumberIntType, &size) || size != 256))
         return false;
     bool value = false;
-    // Seen in testing (macOS 27, login keychain): a key made with
-    // kSecAttrIsExtractable false is reported back as extractable = 1, so a
-    // reported extractable flag alone cannot reject the key (it rejected every
-    // key and every sign-in was unbound). It fails only when the keychain also
-    // reports the key as not sensitive (exportable in the clear).
     if (flag(attributes.get(), kSecAttrIsExtractable, value) && value) {
-        bool sensitive = true;
-        if (!flag(attributes.get(), kSecAttrIsSensitive, sensitive)) {
-            static bool logged = false;
-            if (!logged) {
-                logged = true;
-                qInfo() << "Remote access: keychain reports the device key as extractable, sensitivity not reported";
-            }
-        } else if (!sensitive) {
-            qWarning() << "Remote access: device key is extractable and not sensitive";
-            return false;
-        }
+        qWarning() << "Remote access: device key is extractable";
+        return false;
     }
     if (flag(attributes.get(), kSecAttrCanSign, value) && !value) {
         qWarning() << "Remote access: device key cannot sign";
@@ -286,6 +272,12 @@ OSStatus createKey(const QString& authority, int generation, CfRef<SecKeyRef>& k
     CFDictionarySetValue(parameters.get(), kSecAttrKeyType, kSecAttrKeyTypeECSECPrimeRandom);
     CFDictionarySetValue(parameters.get(), kSecAttrKeySizeInBits, size.get());
     CFDictionarySetValue(parameters.get(), kSecAttrIsPermanent, kCFBooleanTrue);
+    // The login (file) keychain ignores kSecAttrIsExtractable inside
+    // kSecPrivateKeyAttrs (macOS 27: the key came back extractable = 1 and
+    // SecItemExport gave it in the clear) and honours it only here, at the top
+    // level: then extractable = 0 and both wrapped and clear export fail
+    // (-25316) while signing works.
+    CFDictionarySetValue(parameters.get(), kSecAttrIsExtractable, kCFBooleanFalse);
     CFDictionarySetValue(parameters.get(), kSecPrivateKeyAttrs, privateAttributes.get());
     CFDictionarySetValue(parameters.get(), kSecPublicKeyAttrs, publicAttributes.get());
     // No kSecUseDataProtectionKeychain / kSecAttrTokenID: the login keychain
