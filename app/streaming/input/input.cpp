@@ -938,6 +938,15 @@ void SdlInputHandler::activateWin32PenCursor()
             !isCaptureActive()) {
         return;
     }
+    // Only Linux hosts (the ones with the raw HID tablet transport) move the
+    // pen through a Wacom driver with Tablet Margins. A Windows or Mac host
+    // places the pen exactly where the client sent it, so the local cursor is
+    // already right, and it has no network round trip: the host's pointer
+    // lagged behind the pen, kept the last mouse shape, and on Windows did
+    // not follow a pen over pointer-aware windows such as the taskbar.
+    if ((LiGetHostFeatureFlags() & LI_FF_RAW_HID_TABLET) == 0) {
+        return;
+    }
     m_TabletCursorActive = true;
     m_TabletCursorActivationSequence = m_AppliedRemoteCursorPositionSequence;
     SDL_HideCursor();
