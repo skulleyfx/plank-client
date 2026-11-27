@@ -822,14 +822,10 @@ void SdlInputHandler::handleWintabPen(bool outOfProximity, float pressure,
 
     // Wacom buttons: bit 0 is the tip, bits 1 and 2 the lower and upper side
     // buttons (SDL's barrel buttons 1 and 2 on the Ink path).
-    unsigned char mask = 0;
-    if (buttons & 0x2) {
-        mask |= m_PenSideButtonsSwapped ? LI_PEN_BUTTON_SECONDARY : LI_PEN_BUTTON_PRIMARY;
-    }
-    if (buttons & 0x4) {
-        mask |= m_PenSideButtonsSwapped ? LI_PEN_BUTTON_PRIMARY : LI_PEN_BUTTON_SECONDARY;
-    }
-    m_PenButtons = mask;
+    // What each one does is the user's choice (Settings > Pen side buttons).
+    bool leftClick = false;
+    m_PenPhysicalSideButtons = ((buttons & 0x2) ? 0x1u : 0u) | ((buttons & 0x4) ? 0x2u : 0u);
+    m_PenButtons = penSideButtonMask(m_PenPhysicalSideButtons, leftClick);
     m_PenEraser = eraser;
     m_PenPressure = pressure;
     m_PenPressureSeen = true;
@@ -850,6 +846,8 @@ void SdlInputHandler::handleWintabPen(bool outOfProximity, float pressure,
     m_WintabPenX = x;
     m_WintabPenY = y;
     sendPenEvent(eventType, window, x, y);
+    // After the pen event, so the host's pointer is already at the pen.
+    setPenLeftClick(leftClick);
 }
 
 static bool windowsPenPixelPosition(SDL_Window* window, Uint64 timestamp,
@@ -895,10 +893,53 @@ bool SdlInputHandler::isWintabPenDriving() { return false; }
 bool SdlInputHandler::isWintabPenTarget() { return false; }
 #endif
 
+unsigned char SdlInputHandler::penSideButtonMask(unsigned physical, bool& leftClick) const
+{
+    // A Windows (or Mac) host right-clicks on the primary barrel button and
+    // middle-clicks on the secondary; a Linux host the other way round.
+    const unsigned char right = m_PenSideButtonsSwapped ? LI_PEN_BUTTON_SECONDARY : LI_PEN_BUTTON_PRIMARY;
+    const unsigned char middle = m_PenSideButtonsSwapped ? LI_PEN_BUTTON_PRIMARY : LI_PEN_BUTTON_SECONDARY;
+    unsigned char mask = 0;
+    leftClick = false;
+    for (int i = 0; i < 2; i++) {
+        if ((physical & (1u << i)) == 0) {
+            continue;
+        }
+        switch (m_PenSideButtonAction[i]) {
+        case StreamingPreferences::PEN_SIDE_RIGHT_CLICK:
+            mask |= right;
+            break;
+        case StreamingPreferences::PEN_SIDE_MIDDLE_CLICK:
+            mask |= middle;
+            break;
+        case StreamingPreferences::PEN_SIDE_LEFT_CLICK:
+            leftClick = true;
+            break;
+        case StreamingPreferences::PEN_SIDE_OFF:
+            break;
+        }
+    }
+    return mask;
+}
+
+void SdlInputHandler::setPenLeftClick(bool down)
+{
+    // The pen protocol has no left button, so a side button set to
+    // left-click is sent as the mouse's left button at the pointer, which a
+    // hovering pen keeps under itself.
+    if (down == m_PenLeftClickDown) {
+        return;
+    }
+    m_PenLeftClickDown = down;
+    LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+}
+
 void SdlInputHandler::resetPenState()
 {
     m_PenTipDown = false;
     m_PenButtons = 0;
+    m_PenPhysicalSideButtons = 0;
+    setPenLeftClick(false);
     m_PenPressure = 0.0f;
     m_PenDistance = 0.0f;
     m_PenRotation = 0;
@@ -1198,6 +1239,8 @@ void SdlInputHandler::setPenSideButtonsSwapped(bool swapped)
     }
     m_PenSideButtonsSwapped = swapped;
     m_PenButtons = 0;
+    m_PenPhysicalSideButtons = 0;
+    setPenLeftClick(false);
 }
 
 void SdlInputHandler::handlePenButtonEvent(SDL_PenButtonEvent* event)
@@ -1210,16 +1253,27 @@ void SdlInputHandler::handlePenButtonEvent(SDL_PenButtonEvent* event)
         return;
     }
 
-    unsigned char mask = 0;
+    const bool down = event->type == SDL_EVENT_PEN_BUTTON_DOWN;
+    bool leftClick = m_PenLeftClickDown;
     switch (event->button) {
     case 1:
-        mask = m_PenSideButtonsSwapped ? LI_PEN_BUTTON_SECONDARY : LI_PEN_BUTTON_PRIMARY;
+    case 2: {
+        // Side buttons: what each does is the user's choice
+        // (Settings > Pen side buttons).
+        const unsigned bit = event->button == 1 ? 0x1u : 0x2u;
+        m_PenPhysicalSideButtons = down ? (m_PenPhysicalSideButtons | bit)
+                                        : (m_PenPhysicalSideButtons & ~bit);
+        const unsigned char side = penSideButtonMask(m_PenPhysicalSideButtons, leftClick);
+        m_PenButtons = static_cast<unsigned char>((m_PenButtons & LI_PEN_BUTTON_TERTIARY) | side);
         break;
-    case 2:
-        mask = m_PenSideButtonsSwapped ? LI_PEN_BUTTON_PRIMARY : LI_PEN_BUTTON_SECONDARY;
-        break;
+    }
     case 3:
-        mask = LI_PEN_BUTTON_TERTIARY;
+        if (down) {
+            m_PenButtons |= LI_PEN_BUTTON_TERTIARY;
+        }
+        else {
+            m_PenButtons &= static_cast<unsigned char>(~LI_PEN_BUTTON_TERTIARY);
+        }
         break;
     default:
         // The protocol carries three barrel buttons; anything further is
@@ -1227,14 +1281,9 @@ void SdlInputHandler::handlePenButtonEvent(SDL_PenButtonEvent* event)
         return;
     }
 
-    if (event->type == SDL_EVENT_PEN_BUTTON_DOWN) {
-        m_PenButtons |= mask;
-    }
-    else {
-        m_PenButtons &= static_cast<unsigned char>(~mask);
-    }
     sendPenEvent(LI_TOUCH_EVENT_BUTTON_ONLY, window, event->x, event->y,
                  event->timestamp);
+    setPenLeftClick(leftClick);
 }
 
 void SdlInputHandler::handlePenAxisEvent(SDL_PenAxisEvent* event)

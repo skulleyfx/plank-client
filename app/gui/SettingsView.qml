@@ -873,6 +873,88 @@ Flickable {
                     }
                 }
 
+                ListModel {
+                    id: penSideButtonActions
+                    ListElement {
+                        text: qsTr("Right click")
+                        val: StreamingPreferences.PEN_SIDE_RIGHT_CLICK
+                    }
+                    ListElement {
+                        text: qsTr("Middle click")
+                        val: StreamingPreferences.PEN_SIDE_MIDDLE_CLICK
+                    }
+                    ListElement {
+                        text: qsTr("Left click")
+                        val: StreamingPreferences.PEN_SIDE_LEFT_CLICK
+                    }
+                    ListElement {
+                        text: qsTr("Nothing")
+                        val: StreamingPreferences.PEN_SIDE_OFF
+                    }
+                }
+
+                PlankSettingLabel {
+                    text: qsTr("Pen lower side button")
+                }
+
+                AutoResizingComboBox {
+                    id: penLowerButtonCombo
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Accessible.name: qsTr("Pen lower side button")
+                    textRole: "text"
+                    model: penSideButtonActions
+                    Component.onCompleted: {
+                        currentIndex = 0
+                        for (var i = 0; i < penSideButtonActions.count; i++) {
+                            if (penSideButtonActions.get(i).val === StreamingPreferences.penLowerButton) {
+                                currentIndex = i
+                                break
+                            }
+                        }
+                    }
+                    // ::onActivated only fires when a person changes the index
+                    onActivated: {
+                        StreamingPreferences.penLowerButton = penSideButtonActions.get(currentIndex).val
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 10000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("What this pen side button does on the remote computer. Takes effect on the next connection.")
+                }
+
+                PlankSettingLabel {
+                    text: qsTr("Pen upper side button")
+                }
+
+                AutoResizingComboBox {
+                    id: penUpperButtonCombo
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    Accessible.name: qsTr("Pen upper side button")
+                    textRole: "text"
+                    model: penSideButtonActions
+                    Component.onCompleted: {
+                        currentIndex = 0
+                        for (var i = 0; i < penSideButtonActions.count; i++) {
+                            if (penSideButtonActions.get(i).val === StreamingPreferences.penUpperButton) {
+                                currentIndex = i
+                                break
+                            }
+                        }
+                    }
+                    // ::onActivated only fires when a person changes the index
+                    onActivated: {
+                        StreamingPreferences.penUpperButton = penSideButtonActions.get(currentIndex).val
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 10000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("What this pen side button does on the remote computer. Takes effect on the next connection.")
+                }
+
             }
         }
 

@@ -266,6 +266,11 @@ private:
     bool sendPenEvent(unsigned char eventType, SDL_Window* window,
                       float windowX, float windowY, Uint64 timestamp = 0);
     void resetPenState();
+    // Pen side buttons as pressed (bit 0 lower, bit 1 upper) -> the pen
+    // buttons sent to the host; a button set to left-click is reported in
+    // leftClick instead (sent as a mouse button by setPenLeftClick).
+    unsigned char penSideButtonMask(unsigned physical, bool& leftClick) const;
+    void setPenLeftClick(bool down);
 
     SDL_Window* presentationWindow(Uint32 windowId) const;
     const PlankPresentationOutput* presentationOutput(
@@ -304,6 +309,9 @@ private:
     float m_WintabPenX = 0.0f;
     float m_WintabPenY = 0.0f;
     bool m_PenSideButtonsSwapped;
+    StreamingPreferences::PenSideButtonAction m_PenSideButtonAction[2];
+    unsigned m_PenPhysicalSideButtons = 0;
+    bool m_PenLeftClickDown = false;
     float m_PenSdlOffsetX;
     float m_PenSdlOffsetY;
 
