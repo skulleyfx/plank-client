@@ -232,6 +232,17 @@ public:
     };
     Q_ENUM(CaptureSysKeysMode);
 
+    // What each pen side button does on the host. The protocol numbers are
+    // stored, so values are append-only.
+    enum PenSideButtonAction
+    {
+        PEN_SIDE_RIGHT_CLICK,
+        PEN_SIDE_MIDDLE_CLICK,
+        PEN_SIDE_LEFT_CLICK,
+        PEN_SIDE_OFF,
+    };
+    Q_ENUM(PenSideButtonAction);
+
     enum PlankUnreachableAction
     {
         PLANK_UNREACHABLE_ASK,
@@ -264,6 +275,8 @@ public:
     Q_PROPERTY(bool muteOnFocusLoss MEMBER muteOnFocusLoss NOTIFY muteOnFocusLossChanged)
     Q_PROPERTY(bool keepAwake MEMBER keepAwake NOTIFY keepAwakeChanged)
     Q_PROPERTY(CaptureSysKeysMode captureSysKeysMode MEMBER captureSysKeysMode NOTIFY captureSysKeysModeChanged)
+    Q_PROPERTY(PenSideButtonAction penLowerButton MEMBER penLowerButton NOTIFY penSideButtonsChanged)
+    Q_PROPERTY(PenSideButtonAction penUpperButton MEMBER penUpperButton NOTIFY penSideButtonsChanged)
     Q_PROPERTY(Language language MEMBER language NOTIFY languageChanged);
 
     Q_INVOKABLE bool retranslate();
@@ -318,6 +331,8 @@ public:
     WindowMode recommendedFullScreenMode;
     Language language;
     CaptureSysKeysMode captureSysKeysMode;
+    PenSideButtonAction penLowerButton;
+    PenSideButtonAction penUpperButton;
 
 signals:
     void displayModeChanged();
@@ -338,6 +353,7 @@ signals:
     void showPerformanceOverlayChanged();
     void muteOnFocusLossChanged();
     void captureSysKeysModeChanged();
+    void penSideButtonsChanged();
     void keepAwakeChanged();
     void languageChanged();
 

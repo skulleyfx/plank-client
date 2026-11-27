@@ -1,5 +1,6 @@
 #include "sessioninput.h"
 #include "sessionshortcut.h"
+#include "../../settings/streamingpreferences.h"
 #ifdef Q_OS_MACOS
 #include "../input/macrawwacom.h"
 #include "../mackeyboardcapture.h"
@@ -49,6 +50,13 @@ QtSessionInput::~QtSessionInput()
 
 void QtSessionInput::startTablets(unsigned hostFeatures)
 {
+#ifdef Q_OS_MACOS
+    {
+        const auto* prefs = StreamingPreferences::get();
+        m_PenSideAction[0] = int(prefs->penLowerButton);
+        m_PenSideAction[1] = int(prefs->penUpperButton);
+    }
+#endif
     m_TabletThread = std::thread([this, hostFeatures] { tabletMain(hostFeatures); });
 }
 
@@ -312,6 +320,7 @@ void QtSessionInput::releaseAll()
         0, 0, 0, 0, 0, LI_ROT_UNKNOWN, LI_TILT_UNKNOWN);
     m_PenDown = false;
     m_PenPresent = false;
+    setPenLeftClick(false);
 #endif
     m_LastPositionSize = 0;
     for (const auto& key : std::as_const(m_Keys))
@@ -329,6 +338,16 @@ void QtSessionInput::penLeave()
     if (!m_PenPresent) return;
     LiSendPenEvent(LI_TOUCH_EVENT_CANCEL_ALL, LI_TOOL_TYPE_UNKNOWN, 0, 0, 0, 0, 0, 0, LI_ROT_UNKNOWN, LI_TILT_UNKNOWN);
     m_PenDown = false; m_PenPresent = false;
+    setPenLeftClick(false);
+}
+
+void QtSessionInput::setPenLeftClick(bool down)
+{
+    // The pen protocol has no left button: a side button set to left-click
+    // is the mouse's left button at the pointer, which the pen keeps under it.
+    if (down == m_PenLeftClick) return;
+    m_PenLeftClick = down;
+    LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_LEFT);
 }
 
 void QtSessionInput::normalizedPen(QPointF position, float pressure, float rotation, int xTilt, int yTilt, bool eraser, int buttons)
@@ -342,12 +361,25 @@ void QtSessionInput::normalizedPen(QPointF position, float pressure, float rotat
     const auto type = down != m_PenDown ? (down ? LI_TOUCH_EVENT_DOWN : LI_TOUCH_EVENT_UP) :
         (down ? LI_TOUCH_EVENT_MOVE : LI_TOUCH_EVENT_HOVER);
     m_PenDown = down;
-    const unsigned char penButtons = ((buttons & Qt::RightButton) ? LI_PEN_BUTTON_PRIMARY : 0) |
-        ((buttons & Qt::MiddleButton) ? LI_PEN_BUTTON_SECONDARY : 0);
+    // Side buttons arrive as the driver's right (lower) and middle (upper)
+    // clicks; what each does on the host is Settings > Pen side buttons.
+    unsigned char penButtons = 0;
+    bool leftClick = false;
+    const bool held[2] = {bool(buttons & Qt::RightButton), bool(buttons & Qt::MiddleButton)};
+    for (int i = 0; i < 2; i++) {
+        if (!held[i]) continue;
+        switch (m_PenSideAction[i]) {
+        case StreamingPreferences::PEN_SIDE_RIGHT_CLICK: penButtons |= LI_PEN_BUTTON_PRIMARY; break;
+        case StreamingPreferences::PEN_SIDE_MIDDLE_CLICK: penButtons |= LI_PEN_BUTTON_SECONDARY; break;
+        case StreamingPreferences::PEN_SIDE_LEFT_CLICK: leftClick = true; break;
+        default: break;
+        }
+    }
     const auto tilt = uint8_t(qBound(0, qRound(std::hypot(xTilt, yTilt)), 90));
     LiSendPenEvent(type, eraser ? LI_TOOL_TYPE_ERASER : LI_TOOL_TYPE_PEN, penButtons,
         float(qBound(0.0, position.x() / size.width(), 1.0)), float(qBound(0.0, position.y() / size.height(), 1.0)),
         qBound(0.0f, pressure, 1.0f), 0, 0, uint16_t((qRound(rotation) + 360) % 360), tilt);
+    setPenLeftClick(leftClick);
     tabletActivity();
 }
 #endif
