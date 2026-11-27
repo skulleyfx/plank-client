@@ -163,8 +163,22 @@ bool propertiesOk(SecKeyRef key)
             !CFNumberGetValue(static_cast<CFNumberRef>(bits), kCFNumberIntType, &size) || size != 256))
         return false;
     bool value = false;
-    if (flag(attributes.get(), kSecAttrIsExtractable, value) && value) return false;
-    if (flag(attributes.get(), kSecAttrCanSign, value) && !value) return false;
+    // The login (file) keychain reports every key it stores as extractable,
+    // even one made with kSecAttrIsExtractable false (seen on macOS 27:
+    // extractable = 1): it keeps the key wrapped and marks it sensitive, so it
+    // can only leave the keychain encrypted. Extractable is therefore only a
+    // failure when the keychain also says the key is not sensitive.
+    if (flag(attributes.get(), kSecAttrIsExtractable, value) && value) {
+        bool sensitive = true;
+        if (flag(attributes.get(), kSecAttrIsSensitive, sensitive) && !sensitive) {
+            qWarning() << "Remote access: device key is extractable and not sensitive";
+            return false;
+        }
+    }
+    if (flag(attributes.get(), kSecAttrCanSign, value) && !value) {
+        qWarning() << "Remote access: device key cannot sign";
+        return false;
+    }
     return true;
 }
 
