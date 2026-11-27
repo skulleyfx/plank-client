@@ -635,6 +635,11 @@ void SdlInputHandler::applyPendingTabletCursorActivation()
 
 void SdlInputHandler::raiseAllKeys()
 {
+    // A pen side button set to left-click is a mouse button held on the
+    // host: release it too (focus loss, hand-off, reconnect, session end).
+    m_PenPhysicalSideButtons = 0;
+    setPenLeftClick(false);
+
     if (m_KeysDown.isEmpty()) {
         return;
     }

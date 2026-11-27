@@ -194,6 +194,9 @@ float s_AltitudeMax = 900.0f;
 // WinTab's fine steps and Ink's coarse ones part way through.
 float s_Pressure = 0.0f;
 bool s_PressureValid = false;
+// Side buttons (pkButtons 0x2 / 0x4) in the latest packet: like the tip, a
+// held side button is held still, not gone (a left-click drag must not drop).
+DWORD s_SideButtons = 0;
 // Tilt and eraser from the same packet, valid while s_PressureValid is.
 // Windows Ink's tilt and eraser do not reach SDL reliably for a Wacom pen
 // (an Intuos Pro: none of either over PLANK while the tablet reports
@@ -232,6 +235,7 @@ void close()
     s_Context = nullptr;
     s_ContextWindow = nullptr;
     s_PressureValid = false;
+    s_SideButtons = 0;
     s_Driving = false;
     s_InProximity = false;
 }
@@ -346,6 +350,7 @@ void handlePacket(const PACKET& packet)
     s_LastPacketTicks = now;
     const bool outOfProximity = (packet.pkStatus & TPS_PROXIMITY) != 0;
     s_InProximity = !outOfProximity;
+    s_SideButtons = outOfProximity ? 0 : (packet.pkButtons & 0x6);
     if (outOfProximity) {
         s_PressureValid = false;
     }
@@ -454,6 +459,7 @@ void handleMessage(const MSG* msg)
         // The pen left the context.
         s_InProximity = false;
         s_PressureValid = false;
+        s_SideButtons = 0;
         stopDriving();
     }
     else if (msg->message == WM_POINTERLEAVE) {
@@ -479,7 +485,7 @@ bool driving()
     // The driver sends nothing while the pen is held still, so silence with
     // the tip down is a held stroke, not a pen that has gone: only a silent
     // pen that is up stops driving (and releases the mouse).
-    if (s_Driving && s_Pressure <= 0.0f &&
+    if (s_Driving && s_Pressure <= 0.0f && s_SideButtons == 0 &&
             SDL_GetTicks() - s_LastPacketTicks > PacketQuietMs) {
         stopDriving();
         s_InProximity = false;
