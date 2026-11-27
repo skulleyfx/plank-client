@@ -234,6 +234,11 @@ void QtSessionRuntime::start(QWindow* launcher)
         connect(&surface, &QtSessionWindow::remotePen, m_Input.get(), &QtSessionInput::normalizedPen);
         connect(&surface, &QtSessionWindow::remotePenCancelled, m_Input.get(), &QtSessionInput::penLeave);
         surface.setNativeKeyCapture([this] { return m_Input->capturesNativeKeys(); });
+        surface.setLocalPenCursor([this] { return m_Input && m_Input->usesNormalizedPen(); });
+        connect(&surface, &QtSessionWindow::localPenSeen, this, [this, &surface] {
+            for (auto& window : m_Windows)
+                if (&window->surface() != &surface) window->surface().clearLocalPen();
+        });
 #endif
         connect(m_Input.get(), &QtSessionInput::cursorShape, &surface, &QtSessionWindow::setCursorShape);
         connect(m_Input.get(), &QtSessionInput::cursorPosition, &surface, &QtSessionWindow::setHostCursorPosition);
