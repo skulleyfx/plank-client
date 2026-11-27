@@ -56,6 +56,8 @@ public:
 #ifdef Q_OS_MACOS
     void normalizedPen(QPointF position, float pressure, float rotation, int xTilt, int yTilt, bool eraser, int buttons);
     bool capturesNativeKeys() const;
+    // Qt (normalized) pen events go to this Host: no raw-HID tablet there.
+    bool usesNormalizedPen() const { return m_NormalizedPen.load(); }
     void setNativeFocus(std::function<bool()> focused) { m_NativeFocus = std::move(focused); }
     void penLeave();
 #endif

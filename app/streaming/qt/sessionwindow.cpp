@@ -128,10 +128,12 @@ void QtSessionWindow::setRemoteCursor(const QCursor& cursor)
 
 void QtSessionWindow::setCursorShape(QImage image, QPoint hotspot, bool visible)
 {
+    if (visible && !image.isNull()) { m_PenCursorImage = image; m_PenCursorHotspot = hotspot; }
     m_CursorImage = std::move(image);
     m_CursorHotspot = hotspot;
     m_HostCursorVisible = visible;
-    if (m_TabletCursor) m_TabletCursor->setImage(m_CursorImage);
+    if (m_TabletCursor)
+        m_TabletCursor->setImage(localPenCursor() && !m_PenCursorImage.isNull() ? m_PenCursorImage : m_CursorImage);
     if (m_CursorImage.isNull()) m_RemoteCursor = QCursor(Qt::ArrowCursor);
     else m_RemoteCursor = QCursor(QPixmap::fromImage(m_CursorImage), hotspot.x(), hotspot.y());
     updateCursor();
@@ -144,8 +146,16 @@ void QtSessionWindow::setHostCursorPosition(QPointF position)
 void QtSessionWindow::setTabletActive(bool active)
 {
     m_TabletActive = active;
-    if (!active) m_HostPositionValid = false;
+    if (!active) { m_HostPositionValid = false; m_LocalPenValid = false; }
+    if (m_TabletCursor)
+        m_TabletCursor->setImage(localPenCursor() && !m_PenCursorImage.isNull() ? m_PenCursorImage : m_CursorImage);
     updateCursor();
+}
+void QtSessionWindow::clearLocalPen()
+{
+    if (!m_LocalPenValid) return;
+    m_LocalPenValid = false;
+    updateTabletCursor();
 }
 void QtSessionWindow::setEmbeddedCursor(bool embedded) { m_EmbeddedCursor = embedded; updateCursor(); }
 
@@ -153,15 +163,29 @@ void QtSessionWindow::updateTabletCursor()
 {
     if (!m_TabletCursor) return;
     QPointF point;
+    // Linux Hosts move their pointer through Flame's Tablet Margins, so the
+    // Host's reported position is the truth there. Windows and Mac Hosts get
+    // the pen 1:1 and hide their pointer while it is used: drawing the Host's
+    // position there trails a network round trip behind the pen, so draw the
+    // last shape the Host showed at the local pen position instead.
+    const bool local = localPenCursor();
+    const QImage& image = local && !m_PenCursorImage.isNull() ? m_PenCursorImage : m_CursorImage;
+    const QPoint hotspot = local && !m_PenCursorImage.isNull() ? m_PenCursorHotspot : m_CursorHotspot;
+    bool placed;
+    if (local) {
+        point = m_LocalPenPosition;
+        placed = m_LocalPenValid && m_Geometry.valid();
+    } else {
+        placed = m_HostCursorVisible && m_HostPositionValid && m_Geometry.fromStream(m_HostCursorPosition, point);
+    }
     const bool visible = m_RemoteInputEnabled && !m_Waiting && !m_DisplayMenuOpen && m_TabletActive && !m_EmbeddedCursor &&
-        m_HostCursorVisible && m_HostPositionValid && !m_CursorImage.isNull() &&
-        m_Geometry.fromStream(m_HostCursorPosition, point);
+        !image.isNull() && placed;
     m_TabletCursor->setVisible(visible);
     if (!visible) return;
     const qreal sx = m_Geometry.destinationPixels.width() / m_Geometry.sourcePixels.width() * width() / m_Geometry.drawableSize.width();
     const qreal sy = m_Geometry.destinationPixels.height() / m_Geometry.sourcePixels.height() * height() / m_Geometry.drawableSize.height();
-    m_TabletCursor->setPosition(point - QPointF(m_CursorHotspot.x() * sx, m_CursorHotspot.y() * sy));
-    m_TabletCursor->setSize(QSizeF(m_CursorImage.width() * sx, m_CursorImage.height() * sy));
+    m_TabletCursor->setPosition(point - QPointF(hotspot.x() * sx, hotspot.y() * sy));
+    m_TabletCursor->setSize(QSizeF(image.width() * sx, image.height() * sy));
 }
 
 void QtSessionWindow::setPinned(bool pinned)
@@ -551,12 +575,21 @@ void QtSessionWindow::tabletEvent(QTabletEvent* event)
     QPointF position;
     // A stroke started remotely owns its release, even when the tip is lifted
     // over a toolbar or letterbox. Do not leave the Host with a held pen tip.
-    if (m_RemoteInputEnabled && !m_Waiting && (m_RemotePenDown || !localPointer(event->position())) &&
-            mapPointer(event->position(), position, m_RemotePenDown)) {
+    const bool forwarded = m_RemoteInputEnabled && !m_Waiting &&
+        (m_RemotePenDown || !localPointer(event->position())) &&
+        mapPointer(event->position(), position, m_RemotePenDown);
+    if (forwarded) {
         m_RemotePenDown = event->buttons().testFlag(Qt::LeftButton);
         emit remotePen(position, float(event->pressure()), float(event->rotation()),
             event->xTilt(), event->yTilt(), event->pointerType() == QPointingDevice::PointerType::Eraser,
             int(event->buttons()));
+    }
+    if (localPenCursor()) {
+        m_LocalPenPosition = event->position();
+        // Only where the Host actually gets the pen (not toolbar, not letterbox).
+        m_LocalPenValid = forwarded;
+        updateTabletCursor();
+        if (forwarded) emit localPenSeen();
     }
 #endif
     // The existing raw-HID/normalized readers own tablet forwarding. Qt's
@@ -568,6 +601,7 @@ void QtSessionWindow::tabletEvent(QTabletEvent* event)
 void QtSessionWindow::cancelPen()
 {
     m_RemotePenDown = false;
+    clearLocalPen();
     emit remotePenCancelled();
 }
 #endif

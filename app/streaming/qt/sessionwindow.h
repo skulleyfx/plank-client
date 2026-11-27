@@ -73,6 +73,8 @@ public:
     void setHostCursorPosition(QPointF position);
     void setTabletActive(bool active);
     void setEmbeddedCursor(bool embedded);
+    // The pen moved to another display window: hide this one's pen cursor.
+    void clearLocalPen();
 
     void setPresentation(const QtSessionGeometry& geometry);
     const QtSessionGeometry& presentation() const { return m_Geometry; }
@@ -80,6 +82,8 @@ public:
     // session maps that event through the visible outputs' existing viewports.
     void setDragMapper(std::function<bool(QPointF, QPointF&)> mapper) { m_DragMapper = std::move(mapper); }
     void setNativeKeyCapture(std::function<bool()> captured) { m_NativeKeyCapture = std::move(captured); }
+    // True when the pen cursor should follow the local pen (Windows/Mac Hosts).
+    void setLocalPenCursor(std::function<bool()> local) { m_LocalPenCursor = std::move(local); }
     void setRemoteInputEnabled(bool enabled);
 #ifdef Q_OS_MACOS
     void cancelPen();
@@ -99,6 +103,7 @@ public:
     Q_INVOKABLE void toggleStatistics() { setStatisticsVisible(!statisticsVisible()); }
 
 signals:
+    void localPenSeen();
     void statusChanged();
     void telemetryChanged();
     void statisticsChanged();
@@ -167,6 +172,7 @@ private:
     bool m_DisplayMenuOpen = false;
     std::function<bool(QPointF, QPointF&)> m_DragMapper;
     std::function<bool()> m_NativeKeyCapture;
+    std::function<bool()> m_LocalPenCursor;
     QPointer<QQuickItem> m_Toolbar;
     QTimer m_RevealTimer;
     QTimer m_HideTimer;
@@ -198,6 +204,11 @@ private:
     bool m_HostCursorVisible = true;
     bool m_TabletActive = false;
     bool m_EmbeddedCursor = false;
+    QImage m_PenCursorImage;      // last shape the Host showed, kept while it hides its pointer for the pen
+    QPoint m_PenCursorHotspot;
+    QPointF m_LocalPenPosition;
+    bool m_LocalPenValid = false;
+    bool localPenCursor() const { return m_LocalPenCursor && m_LocalPenCursor(); }
 #ifdef Q_OS_MACOS
     bool m_RemotePenDown = false;
 #endif
