@@ -135,8 +135,8 @@ public:
     static constexpr int PlankBitrateMinimumKbps = 10000;
     static constexpr int PlankBitrateMaximumKbps = 150000;
     static constexpr int PlankBitrateStepKbps = 500;
-    static constexpr int PlankH264DefaultBitrateKbps = 80000;
-    static constexpr int PlankHevcDefaultBitrateKbps = 50000;
+    static constexpr int PlankH264DefaultBitrateKbps = 35000;
+    static constexpr int PlankHevcDefaultBitrateKbps = 35000;
 
     static int plankDefaultBitrateForProfile(int profile)
     {
