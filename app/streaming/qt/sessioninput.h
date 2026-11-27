@@ -103,6 +103,11 @@ private:
     std::atomic_bool m_NormalizedPen{false};
     bool m_PenDown = false;
     bool m_PenPresent = false;
+    // Settings > Pen side buttons, read when a connection starts; the left
+    // click a side button is holding on the host as a mouse button.
+    int m_PenSideAction[2] = {0, 1};
+    bool m_PenLeftClick = false;
+    void setPenLeftClick(bool down);
     std::function<bool()> m_NativeFocus;
 #endif
 };

@@ -27,6 +27,8 @@
 #define SER_SHOWPERFOVERLAY "showperfoverlay"
 #define SER_MUTEONFOCUSLOSS "muteonfocusloss"
 #define SER_CAPTURESYSKEYS "capturesyskeys"
+#define SER_PEN_LOWER_BUTTON "plank-pen-lower-button"
+#define SER_PEN_UPPER_BUTTON "plank-pen-upper-button"
 #define SER_KEEPAWAKE "keepawake"
 #define SER_LANGUAGE "language"
 
@@ -126,6 +128,15 @@ void StreamingPreferences::reload()
     keepAwake = settings.value(SER_KEEPAWAKE, true).toBool();
     captureSysKeysMode = static_cast<CaptureSysKeysMode>(settings.value(SER_CAPTURESYSKEYS,
                                                          static_cast<int>(CaptureSysKeysMode::CSK_ALWAYS)).toInt());
+    {
+        auto penAction = [&settings](const char* key, PenSideButtonAction fallback) {
+            const int value = settings.value(key, static_cast<int>(fallback)).toInt();
+            return value >= PEN_SIDE_RIGHT_CLICK && value <= PEN_SIDE_OFF ?
+                       static_cast<PenSideButtonAction>(value) : fallback;
+        };
+        penLowerButton = penAction(SER_PEN_LOWER_BUTTON, PEN_SIDE_RIGHT_CLICK);
+        penUpperButton = penAction(SER_PEN_UPPER_BUTTON, PEN_SIDE_MIDDLE_CLICK);
+    }
     audioConfig = static_cast<AudioConfig>(settings.value(SER_AUDIOCFG,
                                                   static_cast<int>(AudioConfig::AC_STEREO)).toInt());
     windowMode = static_cast<WindowMode>(settings.value(SER_WINDOWMODE,
@@ -268,6 +279,8 @@ void StreamingPreferences::save()
     settings.setValue(SER_LANGUAGE, static_cast<int>(language));
     settings.setValue(SER_MUTEONFOCUSLOSS, muteOnFocusLoss);
     settings.setValue(SER_CAPTURESYSKEYS, captureSysKeysMode);
+    settings.setValue(SER_PEN_LOWER_BUTTON, static_cast<int>(penLowerButton));
+    settings.setValue(SER_PEN_UPPER_BUTTON, static_cast<int>(penUpperButton));
     settings.setValue(SER_KEEPAWAKE, keepAwake);
 }
 
