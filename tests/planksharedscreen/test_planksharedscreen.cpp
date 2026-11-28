@@ -239,10 +239,10 @@ void TestPlankSharedScreen::controllerPolicyIsUnchanged()
 void TestPlankSharedScreen::parsesHostMessages()
 {
     HostMessage message;
-    QVERIFY(parseHostMessage(R"({"t":"join_request","id":7,"account":"SKULLEY\\casey"})", message));
+    QVERIFY(parseHostMessage(R"({"t":"join_request","id":7,"account":"EXAMPLE\\user1"})", message));
     QCOMPARE(int(message.type), int(HostMessage::JoinRequest));
     QCOMPARE(message.id, quint32(7));
-    QCOMPARE(message.account, QStringLiteral("SKULLEY\\casey"));
+    QCOMPARE(message.account, QStringLiteral("EXAMPLE\\user1"));
 
     QVERIFY(parseHostMessage(R"({"t":"control_request","id":3,"account":"ana"})", message));
     QCOMPARE(int(message.type), int(HostMessage::ControlRequest));
@@ -360,13 +360,13 @@ static HostMessage hostMessage(const char* json)
 void TestPlankSharedScreen::joinPromptAllowsAndDenies()
 {
     Panel panel;
-    panel.handle(hostMessage(R"({"t":"join_request","id":7,"account":"casey"})"), 1000);
+    panel.handle(hostMessage(R"({"t":"join_request","id":7,"account":"user1"})"), 1000);
     QVERIFY(panel.needsAttention());
     QVector<Panel::Row> rows = panel.rows(1000);
     QCOMPARE(int(rows.size()), 1);
-    QCOMPARE(rows.at(0).text, QStringLiteral("casey wants to watch your screen (30 s)"));
+    QCOMPARE(rows.at(0).text, QStringLiteral("user1 wants to watch your screen (30 s)"));
     QCOMPARE(int(rows.at(0).buttons.size()), 2);
-    QCOMPARE(panel.rows(2500).at(0).text, QStringLiteral("casey wants to watch your screen (29 s)"));
+    QCOMPARE(panel.rows(2500).at(0).text, QStringLiteral("user1 wants to watch your screen (29 s)"));
 
     panel.activate(rows.at(0).buttons.at(0), 3000);
     QVector<QJsonObject> outbox = panel.takeOutbox();
@@ -457,7 +457,7 @@ void TestPlankSharedScreen::doubleClickDoesNotAnswerNextPrompt()
 {
     Panel panel;
     // Join request 1 and a control request from viewer 1: same id.
-    panel.handle(hostMessage(R"({"t":"join_request","id":1,"account":"casey"})"), 0);
+    panel.handle(hostMessage(R"({"t":"join_request","id":1,"account":"user1"})"), 0);
     panel.handle(hostMessage(R"({"t":"control_request","id":1,"account":"ana"})"), 100);
     const Panel::Button allow = panel.rows(1000).at(0).buttons.at(0);
     panel.activate(allow, 1000);
@@ -484,7 +484,7 @@ void TestPlankSharedScreen::cancelEndsOnlyTheMatchingKind()
 {
     // A join cancel only comes when the host's 30 s ran out.
     Panel panel;
-    panel.handle(hostMessage(R"({"t":"join_request","id":1,"account":"casey"})"), 0);
+    panel.handle(hostMessage(R"({"t":"join_request","id":1,"account":"user1"})"), 0);
     panel.handle(hostMessage(R"({"t":"control_request","id":1,"account":"ana"})"), 10000);
     panel.handle(hostMessage(R"({"t":"request_cancel","id":1})"), 29500);
     QCOMPARE(panel.pendingPrompts(), 1);
@@ -494,15 +494,15 @@ void TestPlankSharedScreen::cancelEndsOnlyTheMatchingKind()
     // A fresh join prompt with the same id as a cancelled control request
     // stays.
     Panel second;
-    second.handle(hostMessage(R"({"t":"join_request","id":2,"account":"casey"})"), 0);
+    second.handle(hostMessage(R"({"t":"join_request","id":2,"account":"user1"})"), 0);
     second.handle(hostMessage(R"({"t":"control_request","id":2,"account":"ana"})"), 100);
     second.handle(hostMessage(R"({"t":"request_cancel","id":2})"), 2000);
     QCOMPARE(second.pendingPrompts(), 1);
-    QVERIFY(second.rows(2000).at(0).text.startsWith(QStringLiteral("casey wants")));
+    QVERIFY(second.rows(2000).at(0).text.startsWith(QStringLiteral("user1 wants")));
 
     // An explicit kind decides.
     Panel third;
-    third.handle(hostMessage(R"({"t":"join_request","id":3,"account":"casey"})"), 0);
+    third.handle(hostMessage(R"({"t":"join_request","id":3,"account":"user1"})"), 0);
     third.handle(hostMessage(R"({"t":"control_request","id":3,"account":"ana"})"), 100);
     third.handle(hostMessage(R"({"t":"request_cancel","id":3,"kind":"join"})"), 2000);
     QCOMPARE(third.pendingPrompts(), 1);
@@ -517,7 +517,7 @@ void TestPlankSharedScreen::cancelEndsOnlyTheMatchingKind()
 void TestPlankSharedScreen::clicksRightAfterThePromptChangesAreIgnored()
 {
     Panel panel;
-    panel.handle(hostMessage(R"({"t":"join_request","id":4,"account":"casey"})"), 1000);
+    panel.handle(hostMessage(R"({"t":"join_request","id":4,"account":"user1"})"), 1000);
     const Panel::Button deny = panel.rows(1000).at(0).buttons.at(1);
     panel.activate(deny, 1000 + PromptDebounceMs - 1);
     QVERIFY(panel.takeOutbox().isEmpty());

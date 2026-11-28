@@ -23,7 +23,7 @@ namespace MacPreviewLaunch {
 // Unknown or unreadable versions get the newest schema.
 inline int launchSchemaFor(const QString& hostVersion)
 {
-    // A branch build carries a suffix ("1.0.143-culley-x"); only the
+    // A branch build carries a suffix ("1.0.143-topic-x"); only the
     // numbers decide.
     const QStringList parts = hostVersion.section(QLatin1Char('-'), 0, 0).split(QLatin1Char('.'));
     bool ok0 = false, ok1 = false, ok2 = false;

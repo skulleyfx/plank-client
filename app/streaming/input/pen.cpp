@@ -1068,7 +1068,7 @@ bool SdlInputHandler::sendPenEvent(unsigned char eventType, SDL_Window* window,
 #ifdef Q_OS_WIN32
     // With WinTab pressure, WinTab also decides contact: Windows Ink only
     // reports the tip down once it passes the driver's click threshold
-    // (15-25% on Culley's Intuos), so the light start and end of every
+    // (15-25% on a test Intuos), so the light start and end of every
     // stroke were lost. Ink still gives the position.
     if (m_PenWintabPressure >= 0.0f) {
         tipDown = m_PenWintabPressure > 0.0f;
