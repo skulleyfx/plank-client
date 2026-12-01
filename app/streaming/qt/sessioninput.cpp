@@ -11,6 +11,7 @@
 #endif
 #include <Limelight.h>
 #include <QClipboard>
+#include <QSet>
 #include <QGuiApplication>
 #include <QThread>
 #include <algorithm>
@@ -297,17 +298,28 @@ void QtSessionInput::key(quint32 scan, int key, bool down, bool repeat, Qt::Keyb
         if (shortcut) { m_ShortcutKeys.insert(scan); releaseAll(); emit shortcutRequested(shortcut); return; }
     }
     auto mapped = qtRemoteKey(scan);
-    // Command (left/right) arrives as the Windows key; as Ctrl it is an
-    // ordinary key, so it no longer depends on system key capture.
+    // Command (left/right) arrives as the Windows key. As Ctrl it no longer
+    // needs system key capture to reach the Host (without capture, local
+    // shortcuts such as Command-Q or Command-Tab still act on the Mac).
     if (m_CommandAsCtrl && mapped.vk == 0x5b) mapped.vk = 0xa2;
     else if (m_CommandAsCtrl && mapped.vk == 0x5c) mapped.vk = 0xa3;
+    // With Command as Ctrl, Command and Control share one Host key: the Host
+    // sees it pressed with the first holder and released with the last.
+    const auto otherHolds = [this, scan](unsigned short vk) {
+        for (auto it = m_Keys.cbegin(); it != m_Keys.cend(); ++it)
+            if (it.key() != scan && it.value().vk == vk) return true;
+        return false;
+    };
     if (down) {
         if (!m_Enabled || !mapped.vk || ((mapped.vk == 0x5b || mapped.vk == 0x5c) && !m_SystemKeys)) return;
+        const bool shared = otherHolds(mapped.vk);
         m_Keys.insert(scan, mapped);
+        if (shared) return;
     } else {
         auto held = m_Keys.find(scan);
         if (held == m_Keys.end()) return;
         mapped = held.value(); m_Keys.erase(held);
+        if (otherHolds(mapped.vk)) return;
     }
     char flags = 0;
     if (modifiers & Qt::ControlModifier) flags |= MODIFIER_CTRL;
@@ -330,8 +342,12 @@ void QtSessionInput::releaseAll()
     setPenLeftClick(false);
 #endif
     m_LastPositionSize = 0;
-    for (const auto& key : std::as_const(m_Keys))
+    QSet<unsigned short> released;
+    for (const auto& key : std::as_const(m_Keys)) {
+        if (released.contains(key.vk)) continue; // Command and Control may share one Host key
+        released.insert(key.vk);
         LiSendKeyboardEvent2(short(0x8000 | key.vk), KEY_ACTION_UP, 0, key.nonNormalized ? SS_KBE_FLAG_NON_NORMALIZED : 0);
+    }
     m_Keys.clear();
     for (auto button : std::as_const(m_Buttons)) LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
     m_Buttons.clear();
