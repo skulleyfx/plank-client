@@ -834,7 +834,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 8000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("On Windows and Linux workstations, Command works like Ctrl, so Command+C, V, Z and S copy, paste, undo and save. The Control key stays Ctrl. Mac workstations always get Command as Command. Takes effect on the next connection.")
+                    ToolTip.text: qsTr("On Windows and Linux workstations, Command works like Ctrl, so Command+C, V, Z and S copy, paste, undo and save. The Control key stays Ctrl, and PLANK's own shortcuts (Ctrl+Alt+Shift) still use Control. Shortcuts the Mac keeps for itself, like Command+Q and Command+Tab, only reach the workstation when system keyboard shortcuts are captured. While this is on there is no Windows key. Mac workstations always get Command as Command. Takes effect on the next connection.")
                 }
 
                 PlankSettingLabel {
