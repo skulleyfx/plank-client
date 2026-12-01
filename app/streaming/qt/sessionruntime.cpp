@@ -7,6 +7,8 @@
 #include "../../backend/hostrecovery.h"
 #include "../../backend/clientdisplays.h"
 #include "../../backend/nvhttp.h"
+#include "../../backend/outputtopology.h"
+#include "../../backend/plankautopick.h"
 #include "../../settings/plankclientpolicy.h"
 #include "../audio/microphone.h"
 #include "../camera/camera.h"
@@ -26,6 +28,24 @@
 QtSessionRuntime::QtSessionRuntime(Session* session) : QObject(session), m_Session(session)
 {
     m_Input = std::make_unique<QtSessionInput>();
+#ifdef Q_OS_MACOS
+    if (session->m_Preferences->commandAsCtrl) {
+        int platform;
+        {
+            QReadLocker lock(&session->m_Computer->lock);
+            const auto* c = session->m_Computer;
+            platform = PlankAutoPick::effectivePlatform(
+                NvOutputTopology::hostPlatform(c->plankTopologyVersion, c->plankFeatureFlags, c->plankCaptureSources),
+                c->plankCaptureSources, c->brokerLease ? c->brokerCachedPlatform : 0);
+        }
+        // A Mac Host keeps Command as Command; unknown is treated as a Mac
+        // Host so a Mac-to-Mac session never loses its Command key.
+        const bool toCtrl = platform == PlankAutoPick::PlatformWindows || platform == PlankAutoPick::PlatformLinux;
+        m_Input->setCommandAsCtrl(toCtrl);
+        qInfo() << "PLANK keyboard: Command key" << (toCtrl ? "sent as Ctrl" : "kept as Command")
+                << "(host platform" << platform << ")";
+    }
+#endif
 #ifdef Q_OS_LINUX
     m_WindowGuard = std::make_unique<QtWaylandSessionGuard>();
     if (PlankClientPolicy().metrics().enabled) {

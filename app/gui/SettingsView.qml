@@ -815,6 +815,29 @@ Flickable {
                 }
 
                 PlankSettingLabel {
+                    visible: Qt.platform.os === "osx"
+                    text: qsTr("Command key acts as Ctrl")
+                }
+
+                PlankCheckBox {
+                    id: commandAsCtrlCheck
+                    visible: Qt.platform.os === "osx"
+                    Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+                    hoverEnabled: true
+                    text: ""
+                    Accessible.name: qsTr("Command key acts as Ctrl on Windows and Linux workstations")
+                    checked: StreamingPreferences.commandAsCtrl
+                    onCheckedChanged: {
+                        StreamingPreferences.commandAsCtrl = checked
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 8000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("On Windows and Linux workstations, Command works like Ctrl, so Command+C, V, Z and S copy, paste, undo and save. The Control key stays Ctrl. Mac workstations always get Command as Command. Takes effect on the next connection.")
+                }
+
+                PlankSettingLabel {
                     text: qsTr("Capture system keyboard shortcuts")
                 }
 
