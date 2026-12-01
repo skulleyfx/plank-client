@@ -30,6 +30,7 @@
 #define SER_PEN_LOWER_BUTTON "plank-pen-lower-button"
 #define SER_PEN_UPPER_BUTTON "plank-pen-upper-button"
 #define SER_KEEPAWAKE "keepawake"
+#define SER_COMMANDASCTRL "commandasctrl"
 #define SER_LANGUAGE "language"
 
 static StreamingPreferences* s_GlobalPrefs;
@@ -126,6 +127,7 @@ void StreamingPreferences::reload()
                 PlankUnreachableAction::PLANK_UNREACHABLE_ASK;
     muteOnFocusLoss = settings.value(SER_MUTEONFOCUSLOSS, false).toBool();
     keepAwake = settings.value(SER_KEEPAWAKE, true).toBool();
+    commandAsCtrl = settings.value(SER_COMMANDASCTRL, true).toBool();
     captureSysKeysMode = static_cast<CaptureSysKeysMode>(settings.value(SER_CAPTURESYSKEYS,
                                                          static_cast<int>(CaptureSysKeysMode::CSK_ALWAYS)).toInt());
     {
@@ -282,6 +284,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_PEN_LOWER_BUTTON, static_cast<int>(penLowerButton));
     settings.setValue(SER_PEN_UPPER_BUTTON, static_cast<int>(penUpperButton));
     settings.setValue(SER_KEEPAWAKE, keepAwake);
+    settings.setValue(SER_COMMANDASCTRL, commandAsCtrl);
 }
 
 QVariantList StreamingPreferences::cameraDevices() const

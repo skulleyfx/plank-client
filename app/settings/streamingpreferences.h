@@ -274,6 +274,8 @@ public:
     Q_PROPERTY(WindowMode recommendedFullScreenMode MEMBER recommendedFullScreenMode CONSTANT)
     Q_PROPERTY(bool muteOnFocusLoss MEMBER muteOnFocusLoss NOTIFY muteOnFocusLossChanged)
     Q_PROPERTY(bool keepAwake MEMBER keepAwake NOTIFY keepAwakeChanged)
+    // Mac Client: send Command as Ctrl to Windows and Linux Hosts (DCV-style).
+    Q_PROPERTY(bool commandAsCtrl MEMBER commandAsCtrl NOTIFY commandAsCtrlChanged)
     Q_PROPERTY(CaptureSysKeysMode captureSysKeysMode MEMBER captureSysKeysMode NOTIFY captureSysKeysModeChanged)
     Q_PROPERTY(PenSideButtonAction penLowerButton MEMBER penLowerButton NOTIFY penSideButtonsChanged)
     Q_PROPERTY(PenSideButtonAction penUpperButton MEMBER penUpperButton NOTIFY penSideButtonsChanged)
@@ -318,6 +320,7 @@ public:
     bool showPerformanceOverlay;
     bool muteOnFocusLoss;
     bool keepAwake;
+    bool commandAsCtrl;
     int quicUdpPayloadMtu;
     int plankUnreachableTimeoutSeconds;
     PlankUnreachableAction plankUnreachableAction;
@@ -355,6 +358,7 @@ signals:
     void captureSysKeysModeChanged();
     void penSideButtonsChanged();
     void keepAwakeChanged();
+    void commandAsCtrlChanged();
     void languageChanged();
 
 private:

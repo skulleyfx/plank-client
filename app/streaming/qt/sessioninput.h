@@ -34,6 +34,8 @@ public:
     void startTablets(unsigned hostFeatures); // session worker, once connected
     // Set once before the tablet worker starts; callback accepts aggregates only.
     void setPenObserver(PlankPenObserver observer) { m_PenObserver = std::move(observer); }
+    // Mac Client to a Windows/Linux Host: Command is sent as Ctrl. Set before streaming starts.
+    void setCommandAsCtrl(bool on) { m_CommandAsCtrl = on; }
     void beginReconnect();                  // session worker, acknowledged
     void finishReconnect();                 // session worker, acknowledged
     void shutdown();                        // session worker, joins tablet owner
@@ -90,6 +92,7 @@ private:
     QSet<int> m_Buttons;
     QSet<quint32> m_ShortcutKeys;
     bool m_Enabled = false, m_Focused = false, m_SystemKeys = false, m_TabletActive = false;
+    bool m_CommandAsCtrl = false;
     std::mutex m_TabletMutex;
     std::condition_variable m_TabletChanged;
     TabletState m_TabletState = TabletState::Streaming;

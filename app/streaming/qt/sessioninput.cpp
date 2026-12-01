@@ -297,6 +297,10 @@ void QtSessionInput::key(quint32 scan, int key, bool down, bool repeat, Qt::Keyb
         if (shortcut) { m_ShortcutKeys.insert(scan); releaseAll(); emit shortcutRequested(shortcut); return; }
     }
     auto mapped = qtRemoteKey(scan);
+    // Command (left/right) arrives as the Windows key; as Ctrl it is an
+    // ordinary key, so it no longer depends on system key capture.
+    if (m_CommandAsCtrl && mapped.vk == 0x5b) mapped.vk = 0xa2;
+    else if (m_CommandAsCtrl && mapped.vk == 0x5c) mapped.vk = 0xa3;
     if (down) {
         if (!m_Enabled || !mapped.vk || ((mapped.vk == 0x5b || mapped.vk == 0x5c) && !m_SystemKeys)) return;
         m_Keys.insert(scan, mapped);
@@ -309,7 +313,10 @@ void QtSessionInput::key(quint32 scan, int key, bool down, bool repeat, Qt::Keyb
     if (modifiers & Qt::ControlModifier) flags |= MODIFIER_CTRL;
     if (modifiers & Qt::ShiftModifier) flags |= MODIFIER_SHIFT;
     if (modifiers & Qt::AltModifier) flags |= MODIFIER_ALT;
-    if (m_SystemKeys && (modifiers & Qt::MetaModifier)) flags |= MODIFIER_META;
+    if (modifiers & Qt::MetaModifier) {
+        if (m_CommandAsCtrl) flags |= MODIFIER_CTRL;
+        else if (m_SystemKeys) flags |= MODIFIER_META;
+    }
     LiSendKeyboardEvent2(short(0x8000 | mapped.vk), down ? KEY_ACTION_DOWN : KEY_ACTION_UP, flags,
                          mapped.nonNormalized ? SS_KBE_FLAG_NON_NORMALIZED : 0);
 }
