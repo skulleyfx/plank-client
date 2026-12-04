@@ -446,6 +446,9 @@ private:
     std::atomic<Uint64> m_DesktopHandoffNoticeDeadline {0};
     std::atomic_bool m_ReconnectGreeterConfirmed {false};
     std::atomic<Uint64> m_LastPlankVideoReceived {0};
+    // Set when the freeze watchdog ended a silent stream; selects the
+    // "Connection to <host> was lost." wording if the reconnect fails.
+    std::atomic_bool m_WatchdogTriggered {false};
     QString m_PlankWorkerInstance;
     QString m_PlankHostCertificateSha256;
     std::atomic_bool m_Reconnecting;

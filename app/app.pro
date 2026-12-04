@@ -308,6 +308,7 @@ HEADERS += \
     backend/plankcertificate.h \
     backend/desktopstage.h \
     backend/hostrecovery.h \
+    backend/plankwatchdog.h \
     backend/planksharedscreen.h \
     backend/planksharedscreencontrol.h \
     backend/plankndipanel.h \

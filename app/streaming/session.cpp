@@ -1,6 +1,7 @@
 #include "session.h"
 #include "streaming/clientframeflowtrace.h"
 #include "backend/hostrecovery.h"
+#include "backend/plankwatchdog.h"
 #include "backend/planknetwork.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/avsynccontroller.h"
@@ -4331,8 +4332,13 @@ bool Session::beginPlankReconnect(
     m_Reconnecting.store(true);
     m_ReconnectGreeterConfirmed.store(false);
     const bool openingDesktop = m_DesktopHandoffNoticeDeadline.exchange(0) > SDL_GetTicks();
-    setPlankReconnectStatus(
-                openingDesktop ? "Opening your desktop..." : "Waiting for workstation...", false);
+    if (m_WatchdogTriggered.load()) {
+        // "Connection lost - reconnecting..." (UTF-8 em dash and ellipsis)
+        setPlankReconnectStatus("Connection lost \xE2\x80\x94 reconnecting\xE2\x80\xA6", true);
+    } else {
+        setPlankReconnectStatus(
+                    openingDesktop ? "Opening your desktop..." : "Waiting for workstation...", false);
+    }
 
     m_InputHandler->raiseAllKeys();
     state = {};
@@ -4522,6 +4528,7 @@ bool Session::finishPlankReconnect(
         }
         m_InputHandler->finishRawHidReconnect();
         m_UnexpectedTermination = false;
+        m_WatchdogTriggered.store(false);
         m_LastReconnectCompletedTicks.store(SDL_GetTicks());
     } else {
         m_UnexpectedTermination = true;
@@ -5204,6 +5211,19 @@ void Session::execInternal()
     bool earlyWaitingVisible = false;
     PlankReconnectState reconnectState;
     Uint64 reconnectDecisionDeadline = 0;
+    PlankWatchdog::State linkWatchdog;
+    linkWatchdog.reset(SDL_GetTicks());
+    Uint64 nextWatchdogStats = 0;
+    quint64 watchdogCounter = 0;
+    quint64 watchdogTimeoutMs = PlankWatchdog::DefaultTimeoutMs;
+    {
+        // Test/override hook: PLANK_WATCHDOG_SECONDS (0 disables).
+        bool ok = false;
+        const int seconds = qEnvironmentVariableIntValue("PLANK_WATCHDOG_SECONDS", &ok);
+        if (ok && seconds >= 0) {
+            watchdogTimeoutMs = static_cast<quint64>(seconds) * 1000;
+        }
+    }
     // Two-screen sessions need a decoder that can handle the wider picture.
     // If none appears, stop holding the mouse captive.
     constexpr Uint64 TwoScreenPictureTimeoutMs = 8000;
@@ -5299,6 +5319,59 @@ void Session::execInternal()
     for (;;) {
         const Uint64 now = SDL_GetTicks();
         const bool videoSilent = PlankHostRecovery::videoSilent(now, m_LastPlankVideoReceived.load());
+#ifdef PLANK_TRANSPORT
+        if (watchdogTimeoutMs != 0 && m_PlankTransportEndpoint != nullptr) {
+            if (m_Reconnecting.load() || m_ReconnectRequested.load()) {
+                linkWatchdog.reset(now);
+            } else {
+                if (now >= nextWatchdogStats) {
+                    nextWatchdogStats = now + 500;
+                    PlankTransportNativeStats stats {};
+                    stats.struct_size = sizeof(stats);
+                    if (plank_transport_native_endpoint_stats(m_PlankTransportEndpoint, &stats) ==
+                            PLANK_TRANSPORT_OK) {
+                        watchdogCounter = stats.video_bytes_received +
+                                stats.audio_bytes_received +
+                                stats.data_packets_received +
+                                stats.input_packets_received;
+                    }
+                }
+                const Uint64 lastVideoTicks = m_LastPlankVideoReceived.load();
+                const PlankWatchdog::Action action = linkWatchdog.update(
+                            now, lastVideoTicks, watchdogCounter, watchdogTimeoutMs);
+                if (action == PlankWatchdog::Action::Probe) {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "PLANK watchdog: no data from host for %llu ms; requesting a keyframe to test the path",
+                                static_cast<unsigned long long>(linkWatchdog.silentMs(now)));
+                    LiRequestIdrFrame();
+                } else if (action == PlankWatchdog::Action::Trigger) {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                 "PLANK watchdog: no video or transport traffic for %llu ms (limit %llu ms, last video %s); ending the stream",
+                                 static_cast<unsigned long long>(linkWatchdog.silentMs(now)),
+                                 static_cast<unsigned long long>(watchdogTimeoutMs),
+                                 lastVideoTicks == 0 ? "never" :
+                                     qPrintable(QStringLiteral("%1 ms ago").arg(now - lastVideoTicks)));
+                    m_WatchdogTriggered.store(true);
+                    linkWatchdog.reset(now);
+                    if (m_Computer->plankAuthentication && m_CanReconnect.load() &&
+                            !m_ReconnectRequested.exchange(true)) {
+                        SDL_Event reconnectEvent = {};
+                        reconnectEvent.type = SDL_EVENT_USER;
+                        reconnectEvent.user.code = SDL_CODE_PLANK_RECONNECT;
+                        SDL_PushEvent(&reconnectEvent);
+                    } else {
+                        m_UnexpectedTermination = true;
+                        emit displayLaunchError(
+                                    tr("Connection to %1 was lost.").arg(m_Computer->name));
+                        SDL_Event quitEvent = {};
+                        quitEvent.type = SDL_EVENT_QUIT;
+                        quitEvent.quit.timestamp = SDL_GetTicks();
+                        SDL_PushEvent(&quitEvent);
+                    }
+                }
+            }
+        }
+#endif
         if (workerProbe != nullptr && workerProbe->isFinished()) {
             workerProbe->wait();
             if (!m_Reconnecting.load() && !m_ReconnectRequested.load() && m_CanReconnect.load() &&
@@ -5415,6 +5488,10 @@ void Session::execInternal()
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "PLANK host remained unreachable for %d seconds; disconnecting automatically",
                             m_Preferences->plankUnreachableTimeoutSeconds);
+                if (m_WatchdogTriggered.load()) {
+                    emit displayLaunchError(
+                                tr("Connection to %1 was lost.").arg(m_Computer->name));
+                }
                 goto DispatchDeferredCleanup;
             }
 
@@ -5552,6 +5629,13 @@ void Session::execInternal()
                 }
                 if (!finishPlankReconnect(
                             reconnectSucceeded, reconnectState)) {
+                    if (m_WatchdogTriggered.load()) {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                     "PLANK watchdog: automatic reconnect failed");
+                        emit displayLaunchError(
+                                    tr("Connection to %1 was lost.").arg(m_Computer->name));
+                        goto DispatchDeferredCleanup;
+                    }
                     emit displayLaunchError(
                                 m_ReconnectFailureMessage.isEmpty() ?
                                     tr("The workstation desktop changed, but the client could not reconnect.") :
