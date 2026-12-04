@@ -16,6 +16,12 @@ constexpr quint64 DefaultTimeoutMs = 10000;
 constexpr quint64 FirstFrameFactor = 3;
 constexpr quint64 ProbeAfterMs = 3000;
 constexpr quint64 ProbeIntervalMs = 2000;
+constexpr int MaxProbesPerEpisode = 2;
+// Hard cap on one reconnect effort, counted after the unreachable prompt.
+constexpr quint64 ReconnectCapMs = 180000;
+// At most this many watchdog reconnects within WatchdogWindowMs.
+constexpr int MaxWatchdogReconnects = 3;
+constexpr quint64 WatchdogWindowMs = 600000;
 // The loop normally wakes at least once a second. A longer gap means the
 // computer slept or the process was stalled: not evidence about the network.
 constexpr quint64 StallGapMs = 5000;
@@ -30,6 +36,7 @@ public:
         m_Progress = now;
         m_LastTick = now;
         m_NextProbe = 0;
+        m_Probes = 0;
         m_LastCounter = 0;
         m_HaveCounter = false;
     }
@@ -43,18 +50,21 @@ public:
         m_LastTick = now;
         if (m_HaveCounter && counter != m_LastCounter) {
             m_Progress = now;
+            m_Probes = 0;
         }
         m_LastCounter = counter;
         m_HaveCounter = true;
         if (lastVideo != 0 && lastVideo <= now && lastVideo > m_Progress) {
             m_Progress = lastVideo;
+            m_Probes = 0;
         }
         const quint64 limit = lastVideo != 0 ? timeoutMs : timeoutMs * FirstFrameFactor;
         const quint64 silent = now - m_Progress;
         if (silent >= limit) {
             return Action::Trigger;
         }
-        if (silent >= ProbeAfterMs && now >= m_NextProbe) {
+        if (silent >= ProbeAfterMs && now >= m_NextProbe && m_Probes < MaxProbesPerEpisode) {
+            ++m_Probes;
             m_NextProbe = now + ProbeIntervalMs;
             return Action::Probe;
         }
@@ -68,6 +78,23 @@ private:
     quint64 m_LastTick = 0;
     quint64 m_NextProbe = 0;
     quint64 m_LastCounter = 0;
+    int m_Probes = 0;
     bool m_HaveCounter = false;
 };
+
+// Decide whether another watchdog reconnect is allowed. times holds the tick
+// of each earlier watchdog reconnect (oldest first) and is pruned in place.
+// Refuses if one is already queued with no video since, or if two have
+// happened within WatchdogWindowMs (max 3 per window counting this one).
+template <typename Vec>
+inline bool mayReconnect(Vec& times, quint64 now, bool videoSinceLastReconnect)
+{
+    while (!times.empty() && now - times.front() >= WatchdogWindowMs) {
+        times.erase(times.begin());
+    }
+    if (!times.empty() && !videoSinceLastReconnect) {
+        return false;
+    }
+    return static_cast<int>(times.size()) < MaxWatchdogReconnects - 1;
+}
 }

@@ -4332,6 +4332,14 @@ bool Session::beginPlankReconnect(
     m_Reconnecting.store(true);
     m_ReconnectGreeterConfirmed.store(false);
     const bool openingDesktop = m_DesktopHandoffNoticeDeadline.exchange(0) > SDL_GetTicks();
+    // Renderers only repaint overlays when a new frame arrives, which cannot
+    // happen while reconnecting, so also say it in the window title and ask
+    // the OS to flash the window; the frozen frame must not look healthy.
+    if (m_Window != nullptr) {
+        const QString title = m_Computer->name + QStringLiteral(" \u2014 Connection lost, reconnecting\u2026");
+        SDL_SetWindowTitle(m_Window, title.toUtf8().constData());
+        SDL_FlashWindow(m_Window, SDL_FLASH_UNTIL_FOCUSED);
+    }
     if (m_WatchdogTriggered.load()) {
         // "Connection lost - reconnecting..." (UTF-8 em dash and ellipsis)
         setPlankReconnectStatus("Connection lost \xE2\x80\x94 reconnecting\xE2\x80\xA6", true);
@@ -4363,11 +4371,9 @@ bool Session::beginPlankReconnect(
         }
     }
     SDL_UnlockSpinlock(&m_DecoderLock);
-#ifdef PLANK_TRANSPORT
-    stopPlankTransportMediaReceivers();
-#endif
-    LiStopConnection();
-    stopPlankTransportDataPlane();
+    // The blocking teardown (LiStopConnection, transport stop) runs at the
+    // start of runPlankReconnect() on the worker so a dead path can never
+    // stall the SDL thread and with it the window and the cap.
     m_InputHandler->resetRemoteCursorPositionEpoch();
     m_ReconnectCancelled.store(false);
     m_ConnectionStartCancelled.store(false);
@@ -4384,6 +4390,11 @@ bool Session::runPlankReconnect()
     constexpr int MaxConsecutiveDenials = 2;
     int consecutiveDenials = 0;
     m_ReconnectFailureMessage.clear();
+#ifdef PLANK_TRANSPORT
+    stopPlankTransportMediaReceivers();
+#endif
+    LiStopConnection();
+    stopPlankTransportDataPlane();
     for (int attempt = 1; !m_ReconnectCancelled.load(); ++attempt) {
         try {
             {
@@ -4529,6 +4540,13 @@ bool Session::finishPlankReconnect(
         m_InputHandler->finishRawHidReconnect();
         m_UnexpectedTermination = false;
         m_WatchdogTriggered.store(false);
+        if (m_Window != nullptr) {
+            SDL_SetWindowTitle(m_Window, (m_Computer->name
+#ifndef Q_OS_DARWIN
+                                          + QStringLiteral(" - PLANK")
+#endif
+                                          ).toUtf8().constData());
+        }
         m_LastReconnectCompletedTicks.store(SDL_GetTicks());
     } else {
         m_UnexpectedTermination = true;
@@ -5212,6 +5230,18 @@ void Session::execInternal()
     PlankReconnectState reconnectState;
     Uint64 reconnectDecisionDeadline = 0;
     PlankWatchdog::State linkWatchdog;
+    std::vector<quint64> watchdogReconnectTimes; // SDL thread only
+    bool watchdogVideoSinceReconnect = true;
+    Uint64 reconnectStartTicks = 0;
+    quint64 reconnectCapMs = PlankWatchdog::ReconnectCapMs;
+    {
+        // Override: PLANK_RECONNECT_CAP_SECONDS (0 disables the cap).
+        bool capOk = false;
+        const int capSeconds = qEnvironmentVariableIntValue("PLANK_RECONNECT_CAP_SECONDS", &capOk);
+        if (capOk && capSeconds >= 0) {
+            reconnectCapMs = static_cast<quint64>(capSeconds) * 1000;
+        }
+    }
     linkWatchdog.reset(SDL_GetTicks());
     Uint64 nextWatchdogStats = 0;
     quint64 watchdogCounter = 0;
@@ -5320,8 +5350,13 @@ void Session::execInternal()
         const Uint64 now = SDL_GetTicks();
         const bool videoSilent = PlankHostRecovery::videoSilent(now, m_LastPlankVideoReceived.load());
 #ifdef PLANK_TRANSPORT
-        if (watchdogTimeoutMs != 0 && m_PlankTransportEndpoint != nullptr) {
-            if (m_Reconnecting.load() || m_ReconnectRequested.load()) {
+        if (watchdogTimeoutMs != 0) {
+            // Check the reconnect flags first: the reconnect worker tears the
+            // endpoint down and recreates it while they are set.
+            if (m_Reconnecting.load() || m_ReconnectRequested.load() ||
+                    m_PlankTransportEndpoint == nullptr ||
+                    m_DesktopHandoffNoticeDeadline.load() > now) {
+                // A desktop handoff legitimately stalls video for a while.
                 linkWatchdog.reset(now);
             } else {
                 if (now >= nextWatchdogStats) {
@@ -5337,6 +5372,9 @@ void Session::execInternal()
                     }
                 }
                 const Uint64 lastVideoTicks = m_LastPlankVideoReceived.load();
+                if (lastVideoTicks != 0) {
+                    watchdogVideoSinceReconnect = true;
+                }
                 const PlankWatchdog::Action action = linkWatchdog.update(
                             now, lastVideoTicks, watchdogCounter, watchdogTimeoutMs);
                 if (action == PlankWatchdog::Action::Probe) {
@@ -5351,15 +5389,25 @@ void Session::execInternal()
                                  static_cast<unsigned long long>(watchdogTimeoutMs),
                                  lastVideoTicks == 0 ? "never" :
                                      qPrintable(QStringLiteral("%1 ms ago").arg(now - lastVideoTicks)));
+                    const bool mayReconnect = PlankWatchdog::mayReconnect(
+                                watchdogReconnectTimes, now, watchdogVideoSinceReconnect);
                     m_WatchdogTriggered.store(true);
                     linkWatchdog.reset(now);
-                    if (m_Computer->plankAuthentication && m_CanReconnect.load() &&
+                    if (mayReconnect && m_Computer->plankAuthentication && m_CanReconnect.load() &&
                             !m_ReconnectRequested.exchange(true)) {
+                        watchdogReconnectTimes.push_back(now);
+                        watchdogVideoSinceReconnect = false;
                         SDL_Event reconnectEvent = {};
                         reconnectEvent.type = SDL_EVENT_USER;
                         reconnectEvent.user.code = SDL_CODE_PLANK_RECONNECT;
                         SDL_PushEvent(&reconnectEvent);
                     } else {
+                        if (!mayReconnect) {
+                            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                         "PLANK watchdog: reconnecting did not hold (%d watchdog reconnects in the last 10 minutes, video since last: %s); giving up",
+                                         static_cast<int>(watchdogReconnectTimes.size()),
+                                         watchdogVideoSinceReconnect ? "yes" : "no");
+                        }
                         m_UnexpectedTermination = true;
                         emit displayLaunchError(
                                     tr("Connection to %1 was lost.").arg(m_Computer->name));
@@ -5477,6 +5525,19 @@ void Session::execInternal()
             setPlankReconnectStatus("Returning to the sign-in screen...", false);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Authenticated Host confirmed return to the sign-in screen");
+        }
+
+        // Hard cap: a reconnect that retries forever leaves the user looking
+        // at the last frame. Allow the unreachable prompt window plus the cap.
+        if (m_Reconnecting.load() && reconnectCapMs != 0 && reconnectStartTicks != 0 &&
+                SDL_GetTicks() - reconnectStartTicks >=
+                    reconnectCapMs + static_cast<Uint64>(m_Preferences->plankUnreachableTimeoutSeconds) * 1000) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "PLANK reconnect has run for %llu ms without success; giving up and returning to the host list",
+                         static_cast<unsigned long long>(SDL_GetTicks() - reconnectStartTicks));
+            m_UnexpectedTermination = true;
+            emit displayLaunchError(tr("Connection to %1 was lost.").arg(m_Computer->name));
+            goto DispatchDeferredCleanup;
         }
 
         if (m_Reconnecting.load() && reconnectDecisionDeadline != 0 &&
@@ -5609,6 +5670,7 @@ void Session::execInternal()
                 }
                 reconnectThread = new PlankReconnectThread(this);
                 reconnectThread->start();
+                reconnectStartTicks = SDL_GetTicks();
                 reconnectDecisionDeadline = SDL_GetTicks() +
                         static_cast<Uint64>(m_Preferences->plankUnreachableTimeoutSeconds) * 1000;
                 break;
@@ -5624,6 +5686,7 @@ void Session::execInternal()
                 delete reconnectThread;
                 reconnectThread = nullptr;
                 reconnectDecisionDeadline = 0;
+                reconnectStartTicks = 0;
                 if (m_PlankToolbar) {
                     m_PlankToolbar->hideReconnectPrompt();
                 }
