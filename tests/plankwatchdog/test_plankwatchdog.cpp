@@ -70,7 +70,9 @@ void TestPlankWatchdog::flappingIsCapped()
     QVERIFY(!mayReconnect(times, 2000, false));   // no video since last
     QVERIFY(mayReconnect(times, 2000, true));
     times.push_back(2000);
-    QVERIFY(!mayReconnect(times, 3000, true));    // two already in the window
+    QVERIFY(mayReconnect(times, 3000, true));     // third is allowed
+    times.push_back(3000);
+    QVERIFY(!mayReconnect(times, 4000, true));    // fourth in the window is not
     QVERIFY(mayReconnect(times, 700000, true));   // window expired
 }
 

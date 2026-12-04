@@ -84,8 +84,8 @@ private:
 
 // Decide whether another watchdog reconnect is allowed. times holds the tick
 // of each earlier watchdog reconnect (oldest first) and is pruned in place.
-// Refuses if one is already queued with no video since, or if two have
-// happened within WatchdogWindowMs (max 3 per window counting this one).
+// Refuses if no video arrived since the last one, or if MaxWatchdogReconnects
+// (3) have already happened within WatchdogWindowMs (10 min).
 template <typename Vec>
 inline bool mayReconnect(Vec& times, quint64 now, bool videoSinceLastReconnect)
 {
@@ -95,6 +95,6 @@ inline bool mayReconnect(Vec& times, quint64 now, bool videoSinceLastReconnect)
     if (!times.empty() && !videoSinceLastReconnect) {
         return false;
     }
-    return static_cast<int>(times.size()) < MaxWatchdogReconnects - 1;
+    return static_cast<int>(times.size()) < MaxWatchdogReconnects;
 }
 }

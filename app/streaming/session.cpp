@@ -4371,9 +4371,30 @@ bool Session::beginPlankReconnect(
         }
     }
     SDL_UnlockSpinlock(&m_DecoderLock);
-    // The blocking teardown (LiStopConnection, transport stop) runs at the
-    // start of runPlankReconnect() on the worker so a dead path can never
-    // stall the SDL thread and with it the window and the cap.
+    // Teardown stays on the SDL thread: input, clipboard and toolbar sends
+    // also run here and use the endpoint, so it must not be destroyed under
+    // them. Time each step so a stall on a dead path shows up in the log.
+    {
+        const auto timedStep = [](const char* what, const auto& step) {
+            const Uint64 started = SDL_GetTicks();
+            step();
+            const Uint64 took = SDL_GetTicks() - started;
+            if (took > 2000) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "PLANK reconnect: %s took %llu ms on the SDL thread",
+                            what, static_cast<unsigned long long>(took));
+            } else {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "PLANK reconnect: %s took %llu ms",
+                            what, static_cast<unsigned long long>(took));
+            }
+        };
+#ifdef PLANK_TRANSPORT
+        timedStep("stopping media receivers", [this]() { stopPlankTransportMediaReceivers(); });
+#endif
+        timedStep("LiStopConnection", []() { LiStopConnection(); });
+        timedStep("stopping the transport data plane", [this]() { stopPlankTransportDataPlane(); });
+    }
     m_InputHandler->resetRemoteCursorPositionEpoch();
     m_ReconnectCancelled.store(false);
     m_ConnectionStartCancelled.store(false);
@@ -4390,11 +4411,6 @@ bool Session::runPlankReconnect()
     constexpr int MaxConsecutiveDenials = 2;
     int consecutiveDenials = 0;
     m_ReconnectFailureMessage.clear();
-#ifdef PLANK_TRANSPORT
-    stopPlankTransportMediaReceivers();
-#endif
-    LiStopConnection();
-    stopPlankTransportDataPlane();
     for (int attempt = 1; !m_ReconnectCancelled.load(); ++attempt) {
         try {
             {
@@ -5393,14 +5409,19 @@ void Session::execInternal()
                                 watchdogReconnectTimes, now, watchdogVideoSinceReconnect);
                     m_WatchdogTriggered.store(true);
                     linkWatchdog.reset(now);
-                    if (mayReconnect && m_Computer->plankAuthentication && m_CanReconnect.load() &&
-                            !m_ReconnectRequested.exchange(true)) {
-                        watchdogReconnectTimes.push_back(now);
-                        watchdogVideoSinceReconnect = false;
-                        SDL_Event reconnectEvent = {};
-                        reconnectEvent.type = SDL_EVENT_USER;
-                        reconnectEvent.user.code = SDL_CODE_PLANK_RECONNECT;
-                        SDL_PushEvent(&reconnectEvent);
+                    if (mayReconnect && m_Computer->plankAuthentication && m_CanReconnect.load()) {
+                        if (m_ReconnectRequested.exchange(true)) {
+                            // Someone else queued a reconnect first; it owns recovery.
+                            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                        "PLANK watchdog: a reconnect is already queued; not starting another");
+                        } else {
+                            watchdogReconnectTimes.push_back(now);
+                            watchdogVideoSinceReconnect = false;
+                            SDL_Event reconnectEvent = {};
+                            reconnectEvent.type = SDL_EVENT_USER;
+                            reconnectEvent.user.code = SDL_CODE_PLANK_RECONNECT;
+                            SDL_PushEvent(&reconnectEvent);
+                        }
                     } else {
                         if (!mayReconnect) {
                             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
