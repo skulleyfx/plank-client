@@ -352,6 +352,7 @@ PlankBroker::AuthReply PlankBrokerClient::signIn(const QString& username, QStrin
             // A broker that does not understand device_key answers 400.
             if (!sentDeviceKey || error.kind() != PlankBrokerError::BadRequest) throw;
             startBody.remove(QStringLiteral("device_key"));
+            sentDeviceKey = false;
             qWarning() << "Remote access: broker refused the device key; signing in unbound";
             challenge = sendAuth(QStringLiteral("/v1/auth/start"), startBody);
         }
@@ -387,6 +388,8 @@ PlankBroker::AuthReply PlankBrokerClient::signIn(const QString& username, QStrin
     if (reply.kind != PlankBroker::ReplyKind::Authenticated) {
         throw PlankBrokerError(PlankBrokerError::Protocol);
     }
+    // Only a sign-in that sent this device's key can be bound to it.
+    reply.deviceBound = reply.deviceBound && sentDeviceKey;
     reply.deviceKeyTrouble = deviceKeyTrouble && !sentDeviceKey;
     return reply;
 }
