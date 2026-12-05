@@ -57,6 +57,8 @@ NavigableDialog {
 
             id: dialogLabel
             text: dialogText
+            // Host names and error text can come from the broker: never rich text.
+            textFormat: Text.PlainText
             color: messageTheme.textPrimary
             font.pointSize: 11
             wrapMode: Text.Wrap
