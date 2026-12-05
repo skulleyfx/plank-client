@@ -90,6 +90,10 @@ autostart entry. Administrator settings are in `/etc/plank/client.conf` on
 both platforms; bookmarks and ordinary preferences remain per-user. See the
 [configuration template](https://github.com/instinctual/plank/blob/main/packaging/client/config/plank-client.conf).
 
+On macOS, `/etc/plank/client.conf` is only as protected as the machine's
+administrator accounts: deploy it owned by `root:wheel` with mode `0644`, and
+note that any user with administrator rights can change it.
+
 The default Host port is 28989 on TCP and UDP. Routing and firewall access
 must be provided by the administrator. The Client remembers a Host's identity
 on first explicit connection and requires confirmation for a changed identity;
