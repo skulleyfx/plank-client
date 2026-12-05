@@ -90,9 +90,10 @@ QString PlankClientPolicy::brandingValue(const QString& key) const
     }
     QSettings policy(m_BrokerConfigPath, QSettings::IniFormat);
     const QVariant value = policy.value(QStringLiteral("branding/") + key);
-    // A title with a comma comes back from an INI file as a list.
+    // A title with a comma comes back from an INI file as a list, split at the comma and
+    // trimmed, so put the comma back with the space a person would have typed after it.
     return (value.metaType().id() == QMetaType::QStringList
-                ? value.toStringList().join(QLatin1Char(','))
+                ? value.toStringList().join(QStringLiteral(", "))
                 : value.toString()).trimmed();
 }
 

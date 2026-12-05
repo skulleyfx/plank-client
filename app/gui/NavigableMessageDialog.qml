@@ -57,6 +57,8 @@ NavigableDialog {
 
             id: dialogLabel
             text: dialogText
+            // Messages can carry broker-supplied names and error text: never render them as HTML.
+            textFormat: Text.PlainText
             color: messageTheme.textPrimary
             font.pointSize: 11
             wrapMode: Text.Wrap
