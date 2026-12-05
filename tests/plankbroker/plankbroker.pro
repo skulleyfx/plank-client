@@ -8,6 +8,8 @@ SOURCES += test_plankbroker.cpp \
 HEADERS += ../../app/backend/plankbroker.h \
     ../../app/backend/plankautopick.h \
     ../../app/backend/brokersessionstore.h \
+    ../../app/backend/brokertpmkeyfile.h \
+    ../../app/backend/brokermachineid_linux.h \
     ../../app/gui/brokerlayout.h
 
 INCLUDEPATH += ../../app/backend ../../app/gui

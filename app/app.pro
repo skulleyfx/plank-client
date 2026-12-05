@@ -137,7 +137,7 @@ macx: HEADERS += macapplication.h
 
 # Broker device key and session store: one implementation per platform
 # (brokerdevicekey.h / brokersessionstore.h). The macOS build keeps both in
-# the login keychain; elsewhere (Linux) sessions are unbound and not persisted.
+# the login keychain; on Linux the TPM key needs tpm2-tss and the session store libsecret-1, else sessions are unbound and not persisted.
 macx {
     # Objective-C++ (.mm) in SOURCES, like the VideoToolbox renderers.
     SOURCES += \
@@ -145,7 +145,17 @@ macx {
         backend/brokersessionstore_mac.mm
     HEADERS += backend/brokerkeychain_mac.h
     LIBS += -framework Security -framework CoreFoundation
+} else:linux:packagesExist(tss2-esys):packagesExist(tss2-mu):packagesExist(tss2-rc):packagesExist(tss2-tcti-device):packagesExist(libsecret-1) {
+    CONFIG += link_pkgconfig
+    PKGCONFIG += tss2-esys tss2-mu tss2-rc tss2-tcti-device libsecret-1
+    SOURCES += \
+        backend/brokerdevicekey_linux.cpp \
+        backend/brokersessionstore_linux.cpp
+    HEADERS += backend/brokertpmkeyfile.h backend/brokermachineid_linux.h
 } else {
+    linux {
+        message("tpm2-tss or libsecret-1 not found - broker sessions stay unbound and are not remembered")
+    }
     SOURCES += \
         backend/brokerdevicekey_other.cpp \
         backend/brokersessionstore_other.cpp

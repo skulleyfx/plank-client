@@ -20,6 +20,17 @@
 //   policy 0, signing usage.
 // - brokerdevicekey_mac.mm: a permanent key in the user's login (file-based)
 //   keychain, never with a keychain UI prompt.
+// - brokerdevicekey_linux.cpp (Linux with tpm2-tss): a signing-only P-256
+//   key created in the TPM (ESAPI via /dev/tpmrm0) under the owner
+//   hierarchy's standard ECC storage primary (SRK template); only the
+//   TPM-wrapped blob is stored, per user, in
+//   <AppLocalData>/broker-keys/<keyName>.tpm (0600); the key name carries a
+//   tag of this TPM's storage primary, so a shared home never mixes machines
+//   (not even clones with one machine id). A lasting
+//   reason (no TPM, the user is not in the tss group, an owner password on
+//   the TPM): no key, as below; a passing TPM error is Failed. Proven
+//   unusable key files of this user are pruned at the next sign-in. Never a
+//   software key.
 // - brokerdevicekey_other.cpp: no key. publicKey() is empty and sign() is
 //   NoKey, so sign-in is unbound (an in-memory session).
 namespace BrokerDeviceKey {
@@ -33,7 +44,8 @@ public:
     // Never creates a key: a missing (or unusable) key is NoKey.
     PlankBrokerClient::DeviceSignature sign(const QByteArray& message) const;
     // The platform's name for the key of this authority and generation (CNG
-    // key name, keychain application tag); empty where there is no key.
+    // key name, keychain application tag, TPM key file name); empty where
+    // there is no key.
     static QString keyName(const QString& authority, int generation = 1);
 
 private:
@@ -41,7 +53,8 @@ private:
 };
 
 // Fills the device hooks of config for host:port where the platform has a
-// device key (Windows, macOS); elsewhere config is left unbound.
+// device key (Windows, macOS, Linux with a usable TPM); elsewhere config is
+// left unbound.
 // deviceSigner is installed only when withSigner is true (a bound session);
 // the publicKey hook always where supported.
 void applyDeviceHooks(PlankBrokerClient::Config& config, bool withSigner);

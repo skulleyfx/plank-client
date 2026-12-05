@@ -6,6 +6,8 @@
 #include "plankbroker.h"
 #include "plankautopick.h"
 #include "brokersessionstore.h"
+#include "brokertpmkeyfile.h"
+#include "brokermachineid_linux.h"
 #include "brokerlayout.h"
 
 using namespace PlankBroker;
@@ -91,6 +93,9 @@ private slots:
     void autoPickFallbackIsBounded();
     void deviceProofMessageIsCanonical();
     void deviceKeyAndSignatureEncodings();
+    void tpmKeyFileFraming();
+    void tpmEccParameterPadding();
+    void machineIdTag();
     void authenticatedReplyDeviceBound();
     void sessionStoreRoundTrip();
     void sessionStoreRejectsOtherBrokerOrPins();
@@ -622,6 +627,71 @@ void TestPlankBroker::deviceKeyAndSignatureEncodings()
     QVERIFY(ecdsaDer(QByteArray(64, '\0')).isEmpty());
     QVERIFY(ecdsaDer(QByteArray(63, '\x01')).isEmpty());
     QVERIFY(!isDeviceSignature(QString::fromLatin1(QByteArray(4, '\x30').toBase64())));
+}
+
+void TestPlankBroker::tpmKeyFileFraming()
+{
+    const QByteArray pub("public-area"), priv("wrapped-private");
+    const QByteArray file = BrokerTpmKeyFile::pack(pub, priv);
+    QVERIFY(file.startsWith("PLANKTPM\x01"));
+    QByteArray outPub, outPriv;
+    QVERIFY(BrokerTpmKeyFile::unpack(file, outPub, outPriv));
+    QCOMPARE(outPub, pub);
+    QCOMPARE(outPriv, priv);
+
+    // Empty or oversized parts are never packed.
+    QVERIFY(BrokerTpmKeyFile::pack(QByteArray(), priv).isEmpty());
+    QVERIFY(BrokerTpmKeyFile::pack(pub, QByteArray(BrokerTpmKeyFile::MaxPartSize + 1, 'x')).isEmpty());
+
+    // Wrong magic or version, truncation, trailing bytes and bad lengths fail.
+    QByteArray bad = file;
+    bad[0] = 'X';
+    QVERIFY(!BrokerTpmKeyFile::unpack(bad, outPub, outPriv));
+    QVERIFY(outPub.isEmpty() && outPriv.isEmpty());
+    bad = file;
+    bad[8] = '\x02';
+    QVERIFY(!BrokerTpmKeyFile::unpack(bad, outPub, outPriv));
+    QVERIFY(!BrokerTpmKeyFile::unpack(file.left(file.size() - 1), outPub, outPriv));
+    QVERIFY(!BrokerTpmKeyFile::unpack(file + 'x', outPub, outPriv));
+    bad = file;
+    bad[9] = '\x7f';
+    QVERIFY(!BrokerTpmKeyFile::unpack(bad, outPub, outPriv));
+    QVERIFY(!BrokerTpmKeyFile::unpack(QByteArray(), outPub, outPriv));
+    QVERIFY(!BrokerTpmKeyFile::unpack(QByteArray(BrokerTpmKeyFile::MaxFileSize + 1, 'P'), outPub, outPriv));
+}
+
+void TestPlankBroker::tpmEccParameterPadding()
+{
+    // TPM ECC parameters may drop leading zeros; they are padded back to 32.
+    QCOMPARE(BrokerTpmKeyFile::fixed32(QByteArray(31, '\x11')), QByteArray(1, '\0') + QByteArray(31, '\x11'));
+    QCOMPARE(BrokerTpmKeyFile::fixed32(QByteArray(1, '\0') + QByteArray(32, '\x22')), QByteArray(32, '\x22'));
+    QVERIFY(BrokerTpmKeyFile::fixed32(QByteArray(33, '\x22')).isEmpty());
+    QVERIFY(BrokerTpmKeyFile::fixed32(QByteArray()).isEmpty());
+
+    const QByteArray spki = BrokerTpmKeyFile::spkiFromPoint(QByteArray(31, '\x11'), QByteArray(32, '\x22'));
+    QCOMPARE(spki.size(), 91);
+    QCOMPARE(spki, p256Spki(QByteArray(1, '\x04') + QByteArray(1, '\0') + QByteArray(31, '\x11') + QByteArray(32, '\x22')));
+    QVERIFY(isDevicePublicKey(QString::fromLatin1(spki.toBase64())));
+    QVERIFY(BrokerTpmKeyFile::spkiFromPoint(QByteArray(), QByteArray(32, '\x22')).isEmpty());
+
+    const QByteArray der = BrokerTpmKeyFile::derFromRs(QByteArray(30, '\x01'), QByteArray(32, '\x7f'));
+    QCOMPARE(der, ecdsaDer(QByteArray(2, '\0') + QByteArray(30, '\x01') + QByteArray(32, '\x7f')));
+    QVERIFY(isDeviceSignature(QString::fromLatin1(der.toBase64())));
+    QVERIFY(BrokerTpmKeyFile::derFromRs(QByteArray(33, '\x01'), QByteArray(32, '\x01')).isEmpty());
+}
+
+void TestPlankBroker::machineIdTag()
+{
+    const QByteArray id("0123456789abcdef0123456789ABCDEF\n");
+    const QString tag = BrokerMachineId::tagFor(id);
+    QCOMPARE(tag.size(), 16);
+    QVERIFY(!tag.contains(QStringLiteral("0123456789")));    // a hash, not the id
+    QCOMPARE(BrokerMachineId::tagFor(id.trimmed().toLower()), tag); // case and whitespace do not matter
+    QVERIFY(BrokerMachineId::tagFor("0123456789abcdef0123456789abcdee") != tag);
+    QVERIFY(BrokerMachineId::tagFor(QByteArray()).isEmpty());
+    QVERIFY(BrokerMachineId::tagFor(QByteArray(32, '0')).isEmpty());
+    QVERIFY(BrokerMachineId::tagFor("0123456789abcdef0123456789abcdeg").isEmpty());
+    QVERIFY(BrokerMachineId::tagFor("0123456789abcdef").isEmpty());
 }
 
 void TestPlankBroker::authenticatedReplyDeviceBound()

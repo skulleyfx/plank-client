@@ -20,6 +20,14 @@
 //   user's login keychain (service PLANK_BROKER_KEYCHAIN_SERVICE, account =
 //   the normalized broker address), this device only, not synchronized, never
 //   with a keychain UI prompt.
+// - brokersessionstore_linux.cpp (Linux with libsecret): the JSON is the
+//   secret of an item in the user's default freedesktop Secret Service
+//   collection (schema "la.instinctual.PLANK.BrokerSession", attribute
+//   "broker" = the normalized broker address, "machine" = a hash of the
+//   machine id). isAvailable() is false when no Secret Service runs or can be
+//   started on the session bus. Never prompts: a locked keyring counts as
+//   absent and is never written to; each call is bounded by a timeout. Only
+//   device-bound records are written, so without a TPM key nothing is kept.
 // - brokersessionstore_other.cpp: nothing is persisted (isAvailable() false).
 
 #include <QByteArray>
@@ -180,7 +188,8 @@ inline bool loadFrom(const QString& directory, Protector& protector, const QStri
 }
 
 // The real store: DPAPI under <AppLocalData>/broker-sessions on Windows; the
-// login keychain on macOS; unavailable (never persists) elsewhere.
+// login keychain on macOS; the Secret Service on Linux (with libsecret);
+// unavailable (never persists) elsewhere.
 bool isAvailable();
 bool save(const QString& address, const QStringList& pins, const Saved& saved);
 bool load(const QString& address, const QStringList& pins, Saved& saved);

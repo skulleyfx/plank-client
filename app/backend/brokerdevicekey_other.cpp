@@ -1,6 +1,6 @@
 #include "brokerdevicekey.h"
 
-// Platforms without a device key store yet (Linux: no libsecret support):
+// Platforms without a device key (Linux built without tpm2-tss, other unix):
 // no key, so the broker gets no device_key and the session is unbound, and a
 // signer (never installed here) would report NoKey. See brokerdevicekey.h.
 
