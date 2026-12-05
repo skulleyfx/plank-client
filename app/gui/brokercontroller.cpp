@@ -775,6 +775,10 @@ void BrokerController::fetchNextImage()
                         value = entry;
                     }
                 }
+                // The grid is built from the layout, not straight from the
+                // host list: rebuild it, or the tiles keep the default
+                // picture until the next list refresh.
+                self->rebuildLayout();
                 emit self->hostsChanged();
             }
             self->fetchNextImage();
