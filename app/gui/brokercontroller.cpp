@@ -24,6 +24,7 @@
 #define SER_BROKER_PINS "broker/pins"
 #define SER_BROKER_LAST_USERNAME "broker/last-username"
 #define SER_UI_LAST_PAGE "ui/last-page"
+#define SER_BROKER_SHOW "broker/show"
 
 // Optional built-in default broker, injected at packaging time (never committed):
 // a header defining PLANK_STUDIO_BROKER_ADDRESS ("host:port") and
@@ -192,6 +193,28 @@ void BrokerController::loadSettings()
     m_Host = host;
     m_Port = port;
     m_Pins = pins;
+}
+
+bool BrokerController::remoteAccessShown() const
+{
+    return QSettings().value(SER_BROKER_SHOW, false).toBool();
+}
+
+void BrokerController::setRemoteAccessShown(bool shown)
+{
+    if (shown == remoteAccessShown()) {
+        return;
+    }
+    QSettings().setValue(SER_BROKER_SHOW, shown);
+    emit settingsChanged();
+}
+
+bool BrokerController::offered() const
+{
+    // Remote access is offered once a broker is configured (admin policy,
+    // built-in default or the user's own settings), or when the user asked
+    // for the button in Settings so they can enter the broker settings.
+    return configured() || remoteAccessShown();
 }
 
 bool BrokerController::configured() const

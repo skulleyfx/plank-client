@@ -380,7 +380,7 @@ ApplicationWindow {
 
             NavigableToolButton {
                 id: remoteButton
-                visible: qmltypeof(stackView.currentItem, "PcView")
+                visible: BrokerController.offered && qmltypeof(stackView.currentItem, "PcView")
 
                 iconSource: "qrc:/res/baseline-lock-24px.svg"
 

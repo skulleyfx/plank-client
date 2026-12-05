@@ -49,6 +49,10 @@ class BrokerController : public QObject
     Q_OBJECT
     Q_PROPERTY(bool configured READ configured NOTIFY settingsChanged)
     Q_PROPERTY(bool managed READ managed NOTIFY settingsChanged)
+    // Whether the Remote access button is offered: a broker is configured,
+    // or the user turned the button on in Settings.
+    Q_PROPERTY(bool offered READ offered NOTIFY settingsChanged)
+    Q_PROPERTY(bool remoteAccessShown READ remoteAccessShown WRITE setRemoteAccessShown NOTIFY settingsChanged)
     Q_PROPERTY(QString brokerAddress READ brokerAddress NOTIFY settingsChanged)
     Q_PROPERTY(QString brokerPins READ brokerPins NOTIFY settingsChanged)
     Q_PROPERTY(bool signedIn READ signedIn NOTIFY signedInChanged)
@@ -65,6 +69,9 @@ public:
     explicit BrokerController(QObject* parent = nullptr);
 
     bool configured() const;
+    bool offered() const;
+    bool remoteAccessShown() const;
+    void setRemoteAccessShown(bool shown);
     // True when the address/pins come from the admin policy file and are
     // therefore read-only here.
     bool managed() const { return m_Managed; }

@@ -53,8 +53,8 @@ Item {
     }
 
     // Remote access brand (remote access screens only; the rest of the app
-    // keeps the PLANK theme): gold, near-black ground, off-white text, thin
-    // gold hairline frames. Title and logos come from BrokerBrand.
+    // keeps the PLANK theme): accent, ground and text colours, a title and
+    // optional logos, all from BrokerBrand (neutral unless configured).
     BrokerBrand {
         id: brand
     }
@@ -94,6 +94,8 @@ Item {
     }
 
     component BrandLabel: Label {
+        // Branding text comes from client.conf: never interpret it as rich text.
+        textFormat: Text.PlainText
         BrokerBrand {
             id: labelBrand
         }
@@ -431,7 +433,7 @@ Item {
         height: 130
         x: brokerView.ghostX - width / 2
         y: brokerView.ghostY - height / 2
-        color: Qt.rgba(45 / 255, 48 / 255, 53 / 255, 0.9)
+        color: brand.groundTranslucent
         border.width: 2
         border.color: brand.gold
         opacity: 0.9
@@ -505,8 +507,8 @@ Item {
 
                 Image {
                     Layout.alignment: Qt.AlignHCenter
-                    visible: brand.stackedLogo !== ""
-                    source: brand.stackedLogo
+                    visible: brand.hasLogo
+                    source: brand.logo
                     sourceSize.width: 256
                     sourceSize.height: 256
                     Layout.preferredWidth: 180
@@ -699,8 +701,8 @@ Item {
             spacing: theme.spaceMedium
 
             Image {
-                visible: brand.markLogo !== ""
-                source: brand.markLogo
+                visible: brand.hasLogoSmall
+                source: brand.logoSmall
                 sourceSize.width: 64
                 sourceSize.height: 64
                 Layout.preferredWidth: 36
@@ -816,7 +818,7 @@ Item {
                 }
                 background: Rectangle {
                     radius: 2
-                    color: brokerView.dropMode === "out" ? Qt.rgba(90 / 255, 156 / 255, 230 / 255, 0.3) : "transparent"
+                    color: brokerView.dropMode === "out" ? Qt.rgba(brand.gold.r, brand.gold.g, brand.gold.b, 0.3) : "transparent"
                     border.width: 1
                     border.color: brand.gold
                 }
@@ -969,7 +971,7 @@ Item {
                 Rectangle {
                     anchors.fill: parent
                     anchors.margins: theme.spaceSmall
-                    color: tile.isDropTarget ? Qt.rgba(90 / 255, 156 / 255, 230 / 255, 0.25) :
+                    color: tile.isDropTarget ? Qt.rgba(brand.gold.r, brand.gold.g, brand.gold.b, 0.25) :
                            tileMouse.containsMouse && tile.canConnect ? Qt.rgba(1, 1, 1, 0.05) : "transparent"
                     border.width: (tile.isCurrent || tile.isDropTarget) ? 2 : 1
                     border.color: (tile.isCurrent || tile.isDropTarget) ? brand.gold : brand.hairline

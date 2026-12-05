@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/">
+        <file>res/branding/brand-logo.png</file>
+        <file>res/branding/brand-logo-small.png</file>
+    </qresource>
+</RCC>

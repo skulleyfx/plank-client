@@ -27,6 +27,16 @@ QString PlankClientPolicy::brokerAddress() const
     return policy.value(QStringLiteral("broker/address")).toString().trimmed();
 }
 
+QString PlankClientPolicy::brandingValue(const QString& key) const
+{
+    QSettings policy(m_ConfigPath, QSettings::IniFormat);
+    const QVariant value = policy.value(QStringLiteral("branding/") + key);
+    // A title with a comma comes back from an INI file as a list.
+    return (value.metaType().id() == QMetaType::QStringList
+                ? value.toStringList().join(QLatin1Char(','))
+                : value.toString()).trimmed();
+}
+
 QStringList PlankClientPolicy::brokerPins() const
 {
     QSettings policy(m_ConfigPath, QSettings::IniFormat);
