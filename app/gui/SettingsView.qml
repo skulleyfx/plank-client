@@ -6,6 +6,7 @@ import QtQuick.Window 2.2
 import StreamingPreferences 1.0
 import ComputerManager 1.0
 import SystemProperties 1.0
+import BrokerController 1.0
 
 Flickable {
     id: settingsPage
@@ -761,6 +762,25 @@ Flickable {
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("Let the workstation lower the video rate when your connection can't keep up, and raise it again when it clears. Recommended when connecting over the internet. Your bitrate setting is the ceiling.")
+                }
+
+                PlankSettingLabel {
+                    text: qsTr("Show Remote access")
+                }
+
+                PlankCheckBox {
+                    id: showRemoteAccessCheck
+                    Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
+                    text: ""
+                    Accessible.name: qsTr("Show the Remote access button")
+                    enabled: !BrokerController.configured
+                    checked: BrokerController.offered
+                    onToggled: BrokerController.remoteAccessShown = checked
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 5000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Show the Remote access button on the PC screen so you can enter a broker address and sign in. It is always shown once a broker is configured.")
                 }
 
                 // One or two screens is chosen per workstation, on the stream

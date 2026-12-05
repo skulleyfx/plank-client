@@ -10,3 +10,5 @@ libs/
 config.tests/*/.qmake.stash
 config.tests/*/Makefile
 app/gui/studio_broker_defaults.h
+app/gui/studio_branding.h
+app/res/branding/brand-logo*.png

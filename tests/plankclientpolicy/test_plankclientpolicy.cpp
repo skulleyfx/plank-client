@@ -24,6 +24,7 @@ private slots:
     void brokerSettingsAreEmptyByDefault();
     void brokerSettingsAreRead();
     void brokerPolicyPathIsMachineWide();
+    void brandingIsEmptyByDefaultAndRead();
 };
 
 void TestPlankClientPolicy::omittedValueIsNotManaged()
@@ -217,6 +218,24 @@ void TestPlankClientPolicy::brokerSettingsAreRead()
     const PlankClientPolicy policy(path);
     QCOMPARE(policy.brokerAddress(), QStringLiteral("broker.example.org:29000"));
     QCOMPARE(policy.brokerPins(), (QStringList { QStringLiteral("aa"), QStringLiteral("bb") }));
+}
+
+void TestPlankClientPolicy::brandingIsEmptyByDefaultAndRead()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("client.conf"));
+    PlankClientPolicy empty(path);
+    QVERIFY(empty.brandingValue(QStringLiteral("title")).isEmpty());
+    {
+        QSettings settings(path, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("branding/title"), QStringLiteral(" Example Remote, Inc "));
+        settings.setValue(QStringLiteral("branding/accent"), QStringLiteral("#336699"));
+    }
+    PlankClientPolicy policy(path);
+    QCOMPARE(policy.brandingValue(QStringLiteral("title")), QStringLiteral("Example Remote, Inc"));
+    QCOMPARE(policy.brandingValue(QStringLiteral("accent")), QStringLiteral("#336699"));
+    QVERIFY(policy.brandingValue(QStringLiteral("logo")).isEmpty());
 }
 
 void TestPlankClientPolicy::brokerPolicyPathIsMachineWide()

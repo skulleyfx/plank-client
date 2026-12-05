@@ -30,6 +30,12 @@ public:
     QString brokerAddress() const;
     QStringList brokerPins() const;
 
+    // Optional look of the Remote access screens, [branding] in client.conf:
+    //   title, logo, logo_small, accent, accent_pressed, accent_disabled,
+    //   background, text, text_muted, offline, in_use, error.
+    // Raw string; empty when not set. The caller validates it.
+    QString brandingValue(const QString& key) const;
+
     static constexpr quint16 BuiltInNetworkPort = 28989;
     static constexpr quint16 BuiltInRelayWakePort = 28988;
 

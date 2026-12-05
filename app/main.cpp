@@ -47,6 +47,7 @@
 #include "path.h"
 #include "utils.h"
 #include "gui/computermodel.h"
+#include "gui/brokerbranding.h"
 #include "gui/brokercontroller.h"
 #include "backend/computermanager.h"
 #include <QSslSocket>
@@ -925,6 +926,11 @@ int main(int argc, char *argv[])
                                                [](QQmlEngine*, QJSEngine*) -> QObject* {
                                                    return new BrokerController();
                                                });
+    qmlRegisterSingletonType<BrokerBranding>("BrokerBranding", 1, 0,
+                                             "BrokerBranding",
+                                             [](QQmlEngine*, QJSEngine*) -> QObject* {
+                                                 return new BrokerBranding();
+                                             });
     qmlRegisterSingletonType<SystemProperties>("SystemProperties", 1, 0,
                                                "SystemProperties",
                                                [](QQmlEngine*, QJSEngine*) -> QObject* {

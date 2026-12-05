@@ -268,6 +268,7 @@ SOURCES += \
     backend/computermanager.cpp \
     backend/relaywakeclient.cpp \
     backend/plankbrokerclient.cpp \
+    gui/brokerbranding.cpp \
     gui/brokercontroller.cpp \
     gui/brokerlayout.cpp \
     cli/commandlineparser.cpp \
@@ -317,6 +318,7 @@ HEADERS += \
     backend/plankbrokerclient.h \
     backend/brokerdevicekey.h \
     backend/brokersessionstore.h \
+    gui/brokerbranding.h \
     gui/brokercontroller.h \
     gui/brokerlayout.h \
     cli/commandlineparser.h \
@@ -577,6 +579,12 @@ wayland {
         streaming/plankembeddedcursor.h \
         streaming/plankwaylandtoolbar.h \
         streaming/video/ffmpeg-renderers/pacer/waylandvsyncsource.h
+}
+
+# Optional bundled branding logo (never committed): the build script copies
+# brand-logo.png and brand-logo-small.png into res/branding/.
+exists($$PWD/res/branding/brand-logo.png):exists($$PWD/res/branding/brand-logo-small.png) {
+    RESOURCES += branding.qrc
 }
 
 RESOURCES += \
