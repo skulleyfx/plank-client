@@ -146,7 +146,7 @@ macx {
         backend/brokersessionstore_mac.mm
     HEADERS += backend/brokerkeychain_mac.h
     LIBS += -framework Security -framework CoreFoundation
-} else:linux:packagesExist(tss2-esys):packagesExist(tss2-mu):packagesExist(tss2-rc):packagesExist(tss2-tcti-device):packagesExist(libsecret-1) {
+} else:linux:packagesExist(tss2-esys):packagesExist(tss2-mu):packagesExist(tss2-rc):packagesExist(tss2-tcti-device):packagesExist(libsecret-1):!plank_no_device_key {
     CONFIG += link_pkgconfig
     PKGCONFIG += tss2-esys tss2-mu tss2-rc tss2-tcti-device libsecret-1
     SOURCES += \
@@ -154,8 +154,16 @@ macx {
         backend/brokersessionstore_linux.cpp
     HEADERS += backend/brokertpmkeyfile.h backend/brokermachineid_linux.h
 } else {
-    linux {
-        message("tpm2-tss or libsecret-1 not found - broker sessions stay unbound and are not remembered")
+    # On Linux a build without the device key and session store is refused
+    # unless it is asked for: run qmake with CONFIG+=plank_no_device_key to
+    # build with the stub sources (sessions stay unbound and are not
+    # remembered). Otherwise install the tpm2-tss and libsecret-1 development
+    # packages so pkg-config finds them.
+    linux:!plank_no_device_key {
+        error("tpm2-tss (esys, mu, rc, tcti-device) or libsecret-1 not found by pkg-config. Install their development packages, or run qmake with CONFIG+=plank_no_device_key to build without the TPM device key and the session store.")
+    }
+    linux:plank_no_device_key {
+        message("plank_no_device_key: building without the TPM device key and the session store - broker sessions stay unbound and are not remembered")
     }
     SOURCES += \
         backend/brokerdevicekey_other.cpp \
