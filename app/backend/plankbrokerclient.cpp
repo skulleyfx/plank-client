@@ -61,7 +61,7 @@ QString PlankBrokerError::userMessage() const
     case ExtraStep:
         return QCoreApplication::translate("PlankBroker",
             "The remote access server asked for an extra sign-in step (a code or passkey). "
-            "This client signs in with the password only; ask the studio to check the broker setup.");
+            "This client signs in with the password only; ask your administrator to check the broker setup.");
     case ClockWrong:
         return QCoreApplication::translate("PlankBroker",
             "This computer's clock is wrong; fix the time and sign in again.");
@@ -71,7 +71,7 @@ QString PlankBrokerError::userMessage() const
     case AdmissionToken:
         return QCoreApplication::translate("PlankBroker",
             "The remote access server issued a host admission token, which this client does not support. "
-            "Ask the studio to set the workstation's admission to none.");
+            "Ask your administrator to set the workstation's admission to none.");
     case ServerBusy:
         return QCoreApplication::translate("PlankBroker",
             "The remote access server is busy or unavailable. Try again in a moment.");

@@ -11,7 +11,7 @@
 // /v1/hosts/{id}/connect, /v1/hosts/{id}/keepalive, /v1/logout.
 //
 // Ported from the Fernweh client's plankbroker.h (Finn Jaeger), cut down to
-// the password-only sign-in and the "admission none" connect that our studio
+// the password-only sign-in and the "admission none" connect that our deployment
 // uses: no OTP, passkey, enrolment, diagnostics or updates (device-bound
 // sessions, section 14.2, are supported).
 
@@ -601,7 +601,7 @@ struct Lease {
     QString username;
     // True when the broker issued anything the client would have to present
     // to the host: a non-empty gssapi_token, a broker_token, a local_username
-    // or an auth_method other than "host_login". Studio hosts use
+    // or an auth_method other than "host_login". Our hosts use
     // admission "none": the broker answers with auth_method "host_login" (or
     // none) and an empty gssapi_token, and the client uses the usual PLANK
     // sign-in. Anything else is refused rather than ignored.

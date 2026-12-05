@@ -108,7 +108,7 @@ public:
     // older brokers ignore the query).
     QVector<PlankBroker::Host> hosts(const QString& sessionToken, bool background = false) const;
     // Leased endpoint for a host. Throws AdmissionToken when the broker
-    // issued a host admission token (studio hosts may use admission "none").
+    // issued a host admission token (hosts may use admission "none").
     PlankBroker::Lease connect(const QString& sessionToken, const QString& hostId) const;
     // Returns the seconds the lease now lasts.
     int keepalive(const QString& sessionToken, const QString& hostId) const;
