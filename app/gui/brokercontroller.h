@@ -2,6 +2,7 @@
 
 #include "backend/plankbroker.h"
 #include "backend/plankbrokerclient.h"
+#include "backend/brokersessionstore.h"
 #include "brokerlayout.h"
 
 #include <QHash>
@@ -11,6 +12,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QVariantList>
 #include <QVector>
@@ -158,6 +160,7 @@ private:
     void setBusy(bool busy);
     void clearSession();
     void resumeSession();
+    void startResume(const BrokerSessionStore::Saved& saved);
     void signOutLocally(const QString& message);
     QString layoutKeyPrefix() const;
     void rebuildLayout();
@@ -179,7 +182,9 @@ private:
     QString m_Token;
     QString m_Username;
     bool m_DeviceBound = false;   // section 14.2: requests carry a device proof
-    bool m_SessionStored = false; // DPAPI copy exists; kept on quit
+    bool m_SessionStored = false; // a copy is in the platform secret store; kept on quit
+    bool m_ResumeLoading = false; // reading the stored session on the store thread
+    QThreadPool m_StorePool;      // one thread: all secret store calls, in order
     bool m_Busy = false;
     QVariantList m_Hosts;
     // Saved arrangement as stored (m_LayoutPrefix says whose), the merge with

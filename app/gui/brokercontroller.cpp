@@ -105,6 +105,11 @@ QImage BrokerImageProvider::requestImage(const QString& id, QSize* size, const Q
 BrokerController::BrokerController(QObject* parent)
     : QObject(parent)
 {
+    // The platform secret store (Secret Service on Linux, keychain on macOS,
+    // DPAPI files on Windows) can block for seconds, so every call to it runs
+    // on this one worker thread: off the UI thread, and strictly in order
+    // (a clear queued after a save really runs after it).
+    m_StorePool.setMaxThreadCount(1);
     loadSettings();
 
     m_KeepaliveTimer.setSingleShot(true);
@@ -283,7 +288,7 @@ void BrokerController::clearSession()
     m_Username.clear();
     m_DeviceBound = false;
     m_SessionStored = false;
-    BrokerSessionStore::clearAllExcept(QString());
+    m_StorePool.start([]() { BrokerSessionStore::clearAllExcept(QString()); });
     m_Hosts.clear();
     m_LayoutPrefix.clear();
     m_SavedLayout = BrokerLayout::Layout();
@@ -545,21 +550,37 @@ void BrokerController::signIn(QString username, QString password)
             self->m_Username = reply.username.isEmpty() ? username : reply.username;
             // The broker confirms binding in its reply; if it did not bind
             // (no key here, or an older broker) this is today's in-memory
-            // session. A bound one is stored (DPAPI) to survive restarts.
+            // session. A bound one is stored in the platform secret store to
+            // survive restarts.
             self->m_DeviceBound = reply.deviceBound;
             self->m_SessionStored = false;
-            if (reply.deviceBound) {
+            {
+                // Off the UI thread, in order after any earlier store work.
+                // Only the record just written (if any) may remain.
+                const bool bound = reply.deviceBound;
+                const QString storeAddress = self->brokerAddress();
+                const QStringList storePins = self->m_Pins;
                 BrokerSessionStore::Saved saved;
                 saved.username = self->m_Username;
                 saved.token = self->m_Token;
                 saved.deviceBound = true;
-                self->m_SessionStored = BrokerSessionStore::save(self->brokerAddress(), self->m_Pins, saved);
-                if (!self->m_SessionStored) {
-                    qWarning() << "Remote access: could not store the session; it stays in memory";
-                }
+                self->m_StorePool.start([self, generation, bound, storeAddress, storePins, saved]() {
+                    const bool stored = bound && BrokerSessionStore::save(storeAddress, storePins, saved);
+                    BrokerSessionStore::clearAllExcept(stored ? storeAddress : QString());
+                    if (!bound) {
+                        return;
+                    }
+                    QMetaObject::invokeMethod(qApp, [self, generation, stored]() {
+                        if (!self || self->m_Generation != generation) {
+                            return;
+                        }
+                        self->m_SessionStored = stored;
+                        if (!stored) {
+                            qWarning() << "Remote access: could not store the session; it stays in memory";
+                        }
+                    }, Qt::QueuedConnection);
+                });
             }
-            // Only the record just written (if any) may remain.
-            BrokerSessionStore::clearAllExcept(self->m_SessionStored ? self->brokerAddress() : QString());
             {
                 // Remember the user name only (never the password).
                 QSettings settings;
@@ -577,16 +598,43 @@ void BrokerController::signIn(QString username, QString password)
 // reaching the broker keeps it so the next start or refresh can retry.
 void BrokerController::resumeSession()
 {
-    if (m_Busy || signedIn() || !configured() || !BrokerSessionStore::isAvailable()) {
+    if (m_Busy || m_ResumeLoading || signedIn() || !configured()) {
         return;
     }
-    BrokerSessionStore::Saved saved;
-    if (!BrokerSessionStore::load(brokerAddress(), m_Pins, saved) || !saved.deviceBound) {
-        // Unbound sessions are never stored; a stray record is not trusted.
-        if (saved.token.size() > 0) BrokerSessionStore::clear(brokerAddress());
-        return;
-    }
+    // Reading the secret store can block, so it runs on the store thread; the
+    // resume itself starts only after the load finished (m_ResumeLoading keeps
+    // a second resume from starting meanwhile).
+    m_ResumeLoading = true;
+    const quint64 generation = m_Generation;
+    const QString address = brokerAddress();
+    const QStringList pins = m_Pins;
+    QPointer<BrokerController> self(this);
+    m_StorePool.start([self, generation, address, pins]() {
+        BrokerSessionStore::Saved saved;
+        bool loaded = false;
+        if (BrokerSessionStore::isAvailable()) {
+            loaded = BrokerSessionStore::load(address, pins, saved);
+            if (!loaded || !saved.deviceBound) {
+                // Unbound sessions are never stored; a stray record is not trusted.
+                if (!saved.token.isEmpty()) BrokerSessionStore::clear(address);
+                loaded = false;
+            }
+        }
+        QMetaObject::invokeMethod(qApp, [self, generation, loaded, saved]() {
+            if (!self) {
+                return;
+            }
+            self->m_ResumeLoading = false;
+            if (!loaded || self->m_Generation != generation || self->m_Busy || self->signedIn()) {
+                return;
+            }
+            self->startResume(saved);
+        }, Qt::QueuedConnection);
+    });
+}
 
+void BrokerController::startResume(const BrokerSessionStore::Saved& saved)
+{
     setBusy(true);
     PlankBrokerClient::Config config = clientConfig();
     BrokerDeviceKey::applyDeviceHooks(config, true);
@@ -609,7 +657,7 @@ void BrokerController::resumeSession()
             }
             self->setBusy(false);
             if (failureKind == PlankBrokerError::SessionExpired || failureKind == PlankBrokerError::Denied) {
-                BrokerSessionStore::clear(address);
+                self->m_StorePool.start([address]() { BrokerSessionStore::clear(address); });
                 return;
             }
             if (failureKind == PlankBrokerError::ClockWrong) {
