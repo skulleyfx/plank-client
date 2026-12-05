@@ -31,10 +31,14 @@ QString PlankClientPolicy::brandingValue(const QString& key) const
 {
     QSettings policy(m_ConfigPath, QSettings::IniFormat);
     const QVariant value = policy.value(QStringLiteral("branding/") + key);
-    // A title with a comma comes back from an INI file as a list.
-    return (value.metaType().id() == QMetaType::QStringList
-                ? value.toStringList().join(QLatin1Char(','))
-                : value.toString()).trimmed();
+    // An unquoted title with a comma ("Example Remote, Inc") comes back from
+    // an INI file as a list: put it back together with ", ". File paths (the
+    // logos) keep a bare comma so the path stays what it was written as.
+    if (value.metaType().id() == QMetaType::QStringList) {
+        const bool isPath = key.startsWith(QLatin1String("logo"));
+        return value.toStringList().join(isPath ? QStringLiteral(",") : QStringLiteral(", ")).trimmed();
+    }
+    return value.toString().trimmed();
 }
 
 QStringList PlankClientPolicy::brokerPins() const

@@ -28,6 +28,7 @@ private slots:
     void brokerSettingsAreRead();
     void brokerPolicyPathIsTheClientPolicy();
     void brandingIsEmptyByDefaultAndRead();
+    void unquotedCommaInTitleKeepsItsSpace();
     void metricsDefaultsAndValidation();
 };
 
@@ -307,6 +308,21 @@ void TestPlankClientPolicy::brandingIsEmptyByDefaultAndRead()
     QCOMPARE(policy.brandingValue(QStringLiteral("title")), QStringLiteral("Example Remote, Inc"));
     QCOMPARE(policy.brandingValue(QStringLiteral("accent")), QStringLiteral("#336699"));
     QVERIFY(policy.brandingValue(QStringLiteral("logo")).isEmpty());
+}
+
+void TestPlankClientPolicy::unquotedCommaInTitleKeepsItsSpace()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("client.conf"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    // Raw INI text: QSettings splits the unquoted comma into a list.
+    file.write("[branding]\ntitle=Example Remote, Inc\nlogo=/opt/a,b.png\n");
+    file.close();
+    const PlankClientPolicy policy(path);
+    QCOMPARE(policy.brandingValue(QStringLiteral("title")), QStringLiteral("Example Remote, Inc"));
+    QCOMPARE(policy.brandingValue(QStringLiteral("logo")), QStringLiteral("/opt/a,b.png"));
 }
 
 QTEST_APPLESS_MAIN(TestPlankClientPolicy)
