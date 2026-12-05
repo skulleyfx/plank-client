@@ -634,7 +634,7 @@ void QtSessionRuntime::setInputEnabled(bool enabled)
 
 void QtSessionRuntime::updateFocus()
 {
-    // SkulleyFX: focus changes arrive while finishWorker() destroys the windows,
+    // PLANK: focus changes arrive while finishWorker() destroys the windows,
     // after input and session state are torn down. Nothing to update then.
     if (m_Finished || !m_Input || !m_Session) return;
     auto* focused = QGuiApplication::focusWindow();
