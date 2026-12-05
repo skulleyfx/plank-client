@@ -474,6 +474,10 @@ Item {
             showStatus(message, true)
         }
 
+        function onStatusNote(message) {
+            showStatus(message, false)
+        }
+
         function onSignedInChanged() {
             if (BrokerController.signedIn) {
                 passwordField.clear()

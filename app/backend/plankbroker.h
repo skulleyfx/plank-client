@@ -322,6 +322,7 @@ struct AuthReply {
     QString username;
     int retryAfter = 0;
     bool deviceBound = false; // section 14.2; absent means an unbound session
+    bool deviceKeyTrouble = false; // set by the client: the device key failed, so this sign-in is unbound
 };
 
 // {"state":"challenge","conversation_id","prompts":[{id,style,text}]}

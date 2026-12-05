@@ -142,6 +142,9 @@ signals:
     void errorOccurred(QString message);
     // Non-fatal notice (lease lapsed, signed out elsewhere).
     void noticeRaised(QString message);
+    // Short, non-blocking note shown on the Remote access page (not a dialog):
+    // e.g. this sign-in will not be remembered on this computer.
+    void statusNote(QString message);
     // A lease is held for hostName at endpoint:port (UI thread). hostId and
     // hostCertSha256 (hex, vouched for by the broker) go to
     // ComputerManager::addBrokerHost; every request to that endpoint must

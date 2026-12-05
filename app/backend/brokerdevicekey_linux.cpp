@@ -11,6 +11,7 @@
 #include <QMutexLocker>
 #include <QStandardPaths>
 #include <QStringList>
+#include <QThread>
 #include <QVector>
 #include <cerrno>
 #include <cstdlib>
@@ -627,16 +628,24 @@ Status openKey(const QString& authority, bool create, KeyBlob& blob, ESYS_TR* ha
 
 }
 
-QString DeviceKey::publicKey() const
+// The public key of the authority's device key. status says why it is empty:
+// Failed is a passing TPM problem, anything else is lasting (no TPM, no key).
+static QString publicKeyOf(const QString& authority, Status& status)
 {
     QMutexLocker lock(&mutex());
     KeyBlob blob;
-    const Status status = openKey(m_Authority, true, blob, nullptr);
+    status = openKey(authority, true, blob, nullptr);
     if (status != Status::Ok) {
         if (status != Status::Unavailable) qWarning() << "Remote access: device key unavailable for now";
         return {};
     }
     return QString::fromLatin1(spkiOf(blob.pub.publicArea).toBase64());
+}
+
+QString DeviceKey::publicKey() const
+{
+    Status status = Status::Ok;
+    return publicKeyOf(m_Authority, status);
 }
 
 PlankBrokerClient::DeviceSignature DeviceKey::sign(const QByteArray& message) const
@@ -696,7 +705,25 @@ PlankBrokerClient::DeviceSignature DeviceKey::sign(const QByteArray& message) co
 void applyDeviceHooks(PlankBrokerClient::Config& config, bool withSigner)
 {
     const DeviceKey key(QStringLiteral("%1:%2").arg(config.host.trimmed().toLower()).arg(config.port));
-    config.devicePublicKey = [key]() { return key.publicKey(); };
+    // Runs on the sign-in worker thread, so a short wait is fine. A passing TPM
+    // problem (Failed) is tried once more after a moment: a brief hiccup must
+    // not silently turn into an unbound session that is not remembered. If it
+    // still fails, DeviceKeyTrouble tells the sign-in to carry on unbound and
+    // to let the user know.
+    const QString authority = QStringLiteral("%1:%2").arg(config.host.trimmed().toLower()).arg(config.port);
+    config.devicePublicKey = [authority]() {
+        Status status = Status::Ok;
+        QString result = publicKeyOf(authority, status);
+        if (status == Status::Failed) {
+            QThread::msleep(200);
+            result = publicKeyOf(authority, status);
+            if (status == Status::Failed) {
+                qWarning() << "Remote access: the TPM device key failed twice; this sign-in will not be remembered on this computer";
+                throw PlankBrokerClient::DeviceKeyTrouble();
+            }
+        }
+        return result;
+    };
     if (withSigner) config.deviceSigner = [key](const QByteArray& message) { return key.sign(message); };
 }
 

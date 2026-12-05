@@ -74,6 +74,9 @@ public:
         Status status = Failed;
         QString signature;
     };
+    // Thrown by a DevicePublicKeyProvider when the device key failed for a
+    // passing reason (not "no TPM"): sign-in then goes on unbound and flags it.
+    struct DeviceKeyTrouble {};
     using DevicePublicKeyProvider = std::function<QString()>;
     using DeviceSigner = std::function<DeviceSignature(const QByteArray& message)>;
 

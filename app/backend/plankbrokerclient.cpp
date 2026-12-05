@@ -330,10 +330,13 @@ PlankBroker::AuthReply PlankBrokerClient::signIn(const QString& username, QStrin
     // without one, or if the broker refuses it, sign in unbound.
     QJsonObject startBody {{QStringLiteral("username"), username}};
     bool sentDeviceKey = false;
+    bool deviceKeyTrouble = false;
     if (m_Config.devicePublicKey) {
         QString deviceKey;
         try {
             deviceKey = m_Config.devicePublicKey();
+        } catch (const DeviceKeyTrouble&) {
+            deviceKeyTrouble = true;
         } catch (...) {
         }
         if (PlankBroker::isDevicePublicKey(deviceKey)) {
@@ -376,7 +379,7 @@ PlankBroker::AuthReply PlankBrokerClient::signIn(const QString& username, QStrin
         {QStringLiteral("responses"), responses},
     };
     responses = QJsonArray();
-    const PlankBroker::AuthReply reply = sendAuth(QStringLiteral("/v1/auth/respond"), respondBody);
+    PlankBroker::AuthReply reply = sendAuth(QStringLiteral("/v1/auth/respond"), respondBody);
     if (reply.kind == PlankBroker::ReplyKind::Challenge) {
         // A second challenge step: not supported.
         throw PlankBrokerError(PlankBrokerError::ExtraStep);
@@ -384,6 +387,7 @@ PlankBroker::AuthReply PlankBrokerClient::signIn(const QString& username, QStrin
     if (reply.kind != PlankBroker::ReplyKind::Authenticated) {
         throw PlankBrokerError(PlankBrokerError::Protocol);
     }
+    reply.deviceKeyTrouble = deviceKeyTrouble && !sentDeviceKey;
     return reply;
 }
 

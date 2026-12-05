@@ -587,6 +587,9 @@ void BrokerController::signIn(QString username, QString password)
                 settings.setValue(SER_BROKER_LAST_USERNAME, self->m_Username);
             }
             emit self->signedInChanged();
+            if (reply.deviceKeyTrouble && !reply.deviceBound) {
+                emit self->statusNote(BrokerController::tr("The security chip had a problem, so this sign-in will not be remembered on this computer. Sign out and in again to retry."));
+            }
             self->refreshHosts();
         }, Qt::QueuedConnection);
     });
