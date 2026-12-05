@@ -92,8 +92,10 @@ QString PlankClientPolicy::brandingValue(const QString& key) const
     const QVariant value = policy.value(QStringLiteral("branding/") + key);
     // A title with a comma comes back from an INI file as a list, split at the comma and
     // trimmed, so put the comma back with the space a person would have typed after it.
+    // File paths (the logos) keep a bare comma so the path stays what it was written as.
+    const bool isPath = key.startsWith(QLatin1String("logo"));
     return (value.metaType().id() == QMetaType::QStringList
-                ? value.toStringList().join(QStringLiteral(", "))
+                ? value.toStringList().join(isPath ? QStringLiteral(",") : QStringLiteral(", "))
                 : value.toString()).trimmed();
 }
 
