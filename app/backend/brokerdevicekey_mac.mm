@@ -163,7 +163,10 @@ bool propertiesOk(SecKeyRef key)
             !CFNumberGetValue(static_cast<CFNumberRef>(bits), kCFNumberIntType, &size) || size != 256))
         return false;
     bool value = false;
-    if (flag(attributes.get(), kSecAttrIsExtractable, value) && value) {
+    if (!flag(attributes.get(), kSecAttrIsExtractable, value)) {
+        qInfo() << "Remote access: device key attributes do not say whether it is extractable; accepting it";
+    }
+    else if (value) {
         qWarning() << "Remote access: device key is extractable";
         return false;
     }
