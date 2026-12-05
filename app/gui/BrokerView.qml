@@ -93,6 +93,8 @@ Item {
     }
 
     component BrandLabel: Label {
+        // Branding text comes from client.conf: never interpret it as rich text.
+        textFormat: Text.PlainText
         BrokerBrand {
             id: labelBrand
         }

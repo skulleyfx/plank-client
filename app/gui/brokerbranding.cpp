@@ -3,6 +3,7 @@
 #include "settings/plankclientpolicy.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
 
 // Optional build-time branding, injected at packaging time (never committed):
@@ -75,7 +76,26 @@ QUrl BrokerBranding::logoUrl(const QString& value)
     if (v.startsWith(QStringLiteral(":/"))) {
         return QFile::exists(v) ? QUrl(QStringLiteral("qrc") + v) : QUrl();
     }
-    return QFile::exists(v) ? QUrl::fromLocalFile(v) : QUrl();
+    // Only a local image file: never a network or UNC path (\\host\share or
+    // //host/share would make Windows send the user's credentials to that host),
+    // never a relative path, and only .png or .svg.
+    if (v.startsWith(QStringLiteral("\\\\")) || v.startsWith(QStringLiteral("//")) ||
+            v.startsWith(QStringLiteral("\\/")) || v.startsWith(QStringLiteral("/\\")) || v.contains(QStringLiteral("://"))) {
+        return QUrl();
+    }
+    const QFileInfo info(v);
+    const QString suffix = info.suffix().toLower();
+    if (info.isRelative() || (suffix != QStringLiteral("png") && suffix != QStringLiteral("svg"))) {
+        return QUrl();
+    }
+#ifdef Q_OS_WIN
+    // Require a drive-letter path such as C:/ or C:\ on Windows.
+    if (v.size() < 3 || !v.at(0).isLetter() || v.at(1) != QLatin1Char(':') ||
+            (v.at(2) != QLatin1Char('/') && v.at(2) != QLatin1Char('\\'))) {
+        return QUrl();
+    }
+#endif
+    return info.exists() && info.isFile() ? QUrl::fromLocalFile(info.absoluteFilePath()) : QUrl();
 }
 
 BrokerBranding::BrokerBranding(const QString& policyPath, QObject* parent)
